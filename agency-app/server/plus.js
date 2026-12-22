@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS ads (name TEXT NOT NULL, platform TEXT NOT NULL, date
 `;
 /** Columns added after the first version. An older data file gets them on the next start. */
 export function migrate(raw) {
-  for (const [t, c, d] of [['deals', 'source', "TEXT NOT NULL DEFAULT ''"], ['spend', 'model', "TEXT NOT NULL DEFAULT ''"], ['spend', 'tokens', 'INTEGER NOT NULL DEFAULT 0'], ['ideas', 'time', 'TEXT'], ['jobs', 'footage', 'INTEGER'], ['money', 'key', 'TEXT'], ['creators', 'platform', "TEXT NOT NULL DEFAULT 'youtube'"], ['videos', 'url', "TEXT NOT NULL DEFAULT ''"], ['talks', 'addr', 'TEXT'], ['talks', 'refs', "TEXT NOT NULL DEFAULT ''"], ['talks', 'sent', 'TEXT'], ['talks', 'note', 'TEXT']])
+  for (const [t, c, d] of [['deals', 'source', "TEXT NOT NULL DEFAULT ''"], ['spend', 'model', "TEXT NOT NULL DEFAULT ''"], ['spend', 'tokens', 'INTEGER NOT NULL DEFAULT 0'], ['ideas', 'time', 'TEXT'], ['jobs', 'footage', 'INTEGER'], ['money', 'key', 'TEXT'], ['creators', 'platform', "TEXT NOT NULL DEFAULT 'youtube'"], ['videos', 'url', "TEXT NOT NULL DEFAULT ''"], ['talks', 'addr', 'TEXT'], ['talks', 'refs', "TEXT NOT NULL DEFAULT ''"], ['talks', 'sent', 'TEXT'], ['talks', 'note', 'TEXT'], ['steps', 'proof', 'TEXT']])
     if (!raw.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c)) raw.exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${d}`);
 }
 const fail = (status, m) => { const e = new Error(m); e.status = status; throw e; };

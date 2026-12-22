@@ -15,7 +15,7 @@ export function paint(fresh) {
   const s = find(); if (!s || !tree) return; if (s !== old) old = s; const live = S.live[s.id] ?? {}, on = s.state === 'working', b = S.data.brand.name || 'Your brand', team = agent(s.agent).team;
   const inputs = { Research: ['Your request', b, 'Past results'], Strategy: ['Web research', 'Competitors', 'Audience', b], Creative: ['The brief', b], Video: ['Hooks', 'Versions'], Quality: ['Captions', 'Image', 'Script'], Growth: ['Past results', 'Your request'], Publishing: ['Your request', b] }[team] ?? [b];
   N = nodes(s, { trail: on ? live.trail ?? s.trail : s.trail, inputs }); const c = count(N), phone = innerWidth < 700; $('#t-name').textContent = agent(s.agent).name;
-  $('#t-state').textContent = [on ? 'Working now' : s.state === 'failed' ? s.error : 'Finished', c.searches && `${c.searches} ${c.searches === 1 ? 'search' : 'searches'}`, c.pages && `${c.pages} ${c.pages === 1 ? 'page' : 'pages'}`, c.used && `${c.used} used`, c.dropped && `${c.dropped} left out`, c.results && `${c.results} ${c.results === 1 ? 'result' : 'results'}`].filter(Boolean).join(', ');
+  $('#t-state').textContent = [on ? 'Working now' : s.state === 'failed' ? s.error : 'Finished', !on && s.state === 'done' && { claude: 'real answer from Claude', practice: 'practice answer' }[s.by], c.searches && `${c.searches} ${c.searches === 1 ? 'search' : 'searches'}`, c.pages && `${c.pages} ${c.pages === 1 ? 'page' : 'pages'}`, c.used && `${c.used} used`, c.dropped && `${c.dropped} left out`, c.results && `${c.results} ${c.results === 1 ? 'result' : 'results'}`].filter(Boolean).join(', ');
   tree.set(N, on, { t: phone ? 96 : 84, b: phone ? 150 : 120 }, fresh); foot(); if (!$('#t-list').hidden) list();
 }
 function foot() {

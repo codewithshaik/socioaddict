@@ -42,7 +42,7 @@ export function makeClaude({ db, key, client }) {
     const c = connect(), model = db.setting('model', 'claude-opus-5-6'), p = MODELS[model] ?? MODELS['claude-opus-5-6'];
     const own = db.setting('limits', {})[agent], used = own == null ? 0 : db.get('SELECT COALESCE(SUM(usd),0) t FROM spend WHERE day=? AND agent=?', today(), agent).t; if (own != null && used >= own) throw new Stop('budget', `This agent reached its own limit of $${own} for today. You can change it under Usage.`);
     const top = db.setting('monthCap', 0); if (top && db.get("SELECT COALESCE(SUM(usd),0) t FROM spend WHERE day LIKE ? || '%'", today().slice(0, 7)).t >= top) throw new Stop('budget', `The limit of $${top} for this month is reached. You can change it under Usage.`);
-    const messages = [{ role: 'user', content: files.length ? [...files, { type: 'text', text: prompt }] : prompt }], trail = [], total = { usd: 0, tokens: 0 };
+    const messages = [{ role: 'user', content: files.length ? [...files, { type: 'text', text: prompt }] : prompt }], trail = [], total = { usd: 0, tokens: 0, ids: [], model: '' };
     let text = '', container;
     for (let turn = 0; turn < 6; turn++) {
       const release = reserve(((prompt.length + system.length) / 3 + files.reduce((s, f) => s + (f.type === 'image' ? 2000 : f.source.data.length / 12), 0) + web * 15000) * p.in / 1e6 + MAX_OUT * p.out / 1e6 + web * SEARCH_USD);
@@ -58,7 +58,7 @@ export function makeClaude({ db, key, client }) {
         msg = await stream.finalMessage();
       } catch (e) { throw explain(e); }
       finally { release(); if (msg) { const usd = cost(msg.usage, model); total.usd += usd; total.tokens += (msg.usage.input_tokens ?? 0) + (msg.usage.output_tokens ?? 0); db.insert('spend', { day: today(), agent, usd, at: now(), model, tokens: (msg.usage.input_tokens ?? 0) + (msg.usage.output_tokens ?? 0) }); } }
-      if (msg.container?.id) container = msg.container.id;
+      if (msg.id) total.ids.push(msg.id); total.model = msg.model ?? model; if (msg.container?.id) container = msg.container.id;
       if (msg.stop_reason === 'pause_turn') { messages.push({ role: 'assistant', content: msg.content }); continue; }
       if (msg.stop_reason === 'refusal') throw new Stop('refusal', 'Claude declined this task. Try different words.');
       if (msg.stop_reason === 'max_tokens') throw new Stop('long', 'The answer was cut off because it got too long. Try again.');
@@ -66,7 +66,7 @@ export function makeClaude({ db, key, client }) {
     }
     throw new Stop('long', 'The research took too many rounds. Try a narrower request.');
   }
-  return { ask, spent, cap, held: () => held };
+  return { by: 'claude', ask, spent, cap, held: () => held };
 }
 
 /** Adds a real search, or the pages it really returned, to the trail. */

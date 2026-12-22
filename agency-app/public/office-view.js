@@ -1,3 +1,4 @@
+import { source } from './live-view.js';
 import { $, S, esc, agent, status, STATE, PN, draw, when, usd, still, call, toast } from './core.js';
 import { create } from './vendor/office.js';
 export const DEPT = { Command: 'Runs the day', Research: 'Finds what people care about', Strategy: 'Picks what to make', Creative: 'Writes and designs', Video: 'Builds the short video', Quality: 'Checks facts and rules', You: 'Your desk', Publishing: 'Posts what you approved', Growth: 'Learns from results' };
@@ -51,7 +52,7 @@ function panel(f, force) {
     const i = ORDER.indexOf(f.id); if (i >= 0 && i < ORDER.length - 1) h += `<p class="next">When this department is done, the work goes to ${ORDER[i + 1] === 'You' ? 'your desk' : ORDER[i + 1]} on its own.</p>`;
   } else {
     const a = agent(f.id), s = status(a.id), st = s.step, live = st && S.live[st.id], tr = live?.trail ?? st?.trail ?? [], pages = tr.reduce((n, t) => n + t.sites.length, 0);
-    h += `<button class="crumb" data-do="room" data-id="${a.team}">${a.team}</button><h2>${esc(a.name)}</h2><p>${esc(a.goal)}</p><p class="state"><em data-s="${s.s}">${STATE[s.s]}</em>${st?.usd ? ` <small>${usd(st.usd)} of Claude use</small>` : ''}</p>`;
+    h += `<button class="crumb" data-do="room" data-id="${a.team}">${a.team}</button><h2>${esc(a.name)}</h2><p>${esc(a.goal)}</p><p class="state"><em data-s="${s.s}">${STATE[s.s]}</em>${st?.usd ? ` <small>${usd(st.usd)} of Claude use</small>` : ''} ${source(st)}</p>`;
     if (D.asks[a.id]) h += `<form data-form="answer" data-id="${a.id}" class="askbox"><label for="ans">${esc(D.asks[a.id])}</label><textarea id="ans" name="text" rows="2"></textarea><button class="main">Send the answer</button></form>`;
     if (st) h += btn('tree', `${st.state === 'working' ? 'Watch the live tree' : 'Open the tree'}${tr.length ? `, ${tr.length} ${tr.length === 1 ? 'search' : 'searches'} and ${pages} ${pages === 1 ? 'page' : 'pages'}` : ''}`, 'night', `data-id="${st.id}"`);
     h += s.s === 'working' ? `<div class="screen" id="screen" aria-live="off">${esc(s.text)}</div>` : s.s === 'failed' ? `<p class="bad">${esc(s.text)}</p>` : st?.out ? result(st.out) : s.s === 'off' ? `<p>${esc(s.text)}</p>` : '';

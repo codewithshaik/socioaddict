@@ -2,14 +2,14 @@
 import { AGENTS, BY, WEB, CODE_ONLY, PLATFORMS, system } from './agents.js';
 import { Stop, readJson } from './claude.js';
 import { now, today } from './db.js';
-import { clean, isUrl, contentDigest } from './gate.js';
+import { clean, isUrl, contentDigest, urls } from './gate.js';
 import { lessonsText } from './monitor.js';
 import { recall, remember } from './more.js';
 import { skillsFor } from './plus.js';
 
-const J = '\n\nReply with one JSON object in exactly this shape and nothing else. Leave "ask" empty unless one short answer from the owner would really improve your next job.\n';
-const FIND = '{"summary":"one sentence","findings":[{"title":"max 12 words","why":"max 25 words","date":"YYYY-MM-DD or empty","url":"https address of its source"}],"dropped":[{"url":"https address you opened but will not use","why":"max 9 words"}],"ask":""}';
-const SHAPE = {
+export const J = '\n\nReply with one JSON object in exactly this shape and nothing else. Leave "ask" empty unless one short answer from the owner would really improve your next job.\n';
+export const FIND = '{"summary":"one sentence","findings":[{"title":"max 12 words","why":"max 25 words","date":"YYYY-MM-DD or empty","url":"https address of its source"}],"dropped":[{"url":"https address you opened but will not use","why":"max 9 words"}],"ask":""}';
+export const SHAPE = {
   plan: '{"summary":"one sentence","ideas":[{"title":"max 9 words","why":"max 15 words","score":0,"sources":["https address"]}],"pick":{"title":"max 9 words","goal":"","angle":"","audience":"","facts":[{"text":"","source":"https address"}]},"ask":""}',
   copy: '{"summary":"one sentence","captions":{"instagram":"full caption"},"ask":""}',
   image: '{"summary":"one sentence","image":{"headline":"max 9 words","rows":[{"label":"max 5 words","value":"max 6 words"}],"footer":"max 12 words"},"ask":""}',
@@ -43,7 +43,7 @@ export function makePipeline({ db, brain, emit, practice }) {
     let row = db.get('SELECT * FROM steps WHERE job IS ? AND key=?', job, key);
     if (row?.state === 'done') return JSON.parse(row.out);
     const id = row?.id ?? db.insert('steps', { job, key, agent, state: 'working', task: clean(prompt, 400), started: now() });
-    db.update('steps', id, { state: 'working', error: null, out: null, trail: '[]', started: now(), ended: null });
+    db.update('steps', id, { state: 'working', error: null, out: null, trail: '[]', proof: null, started: now(), ended: null });
     const ctl = new AbortController(); running.set(id, ctl); let last = 0, usd = row?.usd ?? 0, tokens = row?.tokens ?? 0;
     emit('step', { id, agent, job, state: 'working' });
     const on = ({ text, trail }) => {
@@ -51,10 +51,10 @@ export function makePipeline({ db, brain, emit, practice }) {
       else if (Date.now() - last > 350) { last = Date.now(); emit('say', { id, agent, text: text.slice(-700) }); }
     };
     try {
-      const note = [db.setting('notes', {})[agent], skillsFor(db, agent)].filter(Boolean).join('\n\n'); let out = null, extra = '';
+      const note = [db.setting('notes', {})[agent], skillsFor(db, agent)].filter(Boolean).join('\n\n'); let out = null, extra = ''; const proof = { by: brain.by ?? 'unknown', ids: [], given: urls(prompt).slice(0, 150) };
       for (let go = 0; go < 2 && !out; go++) {
         const r = await brain.ask({ agent, key, system: system(BY[agent], note), prompt: prompt + extra, web, on, files, signal: ctl.signal });
-        usd += r.usd; tokens += r.tokens; db.update('steps', id, { usd, tokens, trail: JSON.stringify(r.trail) });
+        usd += r.usd; tokens += r.tokens; proof.ids.push(...(r.ids ?? [])); if (r.model) proof.model = r.model; db.update('steps', id, { usd, tokens, trail: JSON.stringify(r.trail), proof: JSON.stringify(proof) });
         if (!json) out = { text: r.text.trim() };
         else { const v = readJson(r.text); if (v && ok(v)) out = v; else extra = '\n\nYour last reply was not the JSON object asked for. Reply with only that object.'; }
       }

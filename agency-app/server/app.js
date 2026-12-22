@@ -25,6 +25,7 @@ import { makeVoice } from './voice.js';
 import { makeMeta } from './meta.js';
 import { allowed, forEditor, makeTeam } from './team.js';
 import { makeMaker } from './maker.js';
+import { makeProof } from './proof.js';
 import { playable } from './h264.js';
 
 const PUBLIC = new URL('../public/', import.meta.url).pathname;
@@ -61,7 +62,7 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
   }
 
   const postView = r => { const p = { ...JSON.parse(r.data), practice: !!r.practice }; return { ...p, id: r.id, job: r.job, title: r.title, state: r.state, created: r.created, planned: r.planned, blockers: blockers(p, { approval: false }), approved: !!p.approval && p.approval.digest === digest(p), scenes: p.video ? versionScenes(p.video) : [], targets: targets(db, p), sends: db.all('SELECT account,platform,state,url,error,updated FROM sends WHERE post=?', r.id) }; };
-  const stepView = s => ({ id: s.id, job: s.job, key: s.key, agent: s.agent, state: s.state, error: s.error, trail: JSON.parse(s.trail), out: s.out ? JSON.parse(s.out) : null, usd: s.usd, tokens: s.tokens, started: s.started, ended: s.ended, task: s.job ? null : s.task });
+  const stepView = s => ({ id: s.id, job: s.job, key: s.key, agent: s.agent, state: s.state, error: s.error, trail: JSON.parse(s.trail), out: s.out ? JSON.parse(s.out) : null, usd: s.usd, tokens: s.tokens, started: s.started, ended: s.ended, task: s.job ? null : s.task, by: practice ? 'practice' : s.proof ? JSON.parse(s.proof).by : s.usd > 0 ? 'claude' : 'unknown' });
   const footage = makeFootage({ db, line, emit, files, receive: req => receive(req), getPost: id => { const r = postRow(id); editable(r); return JSON.parse(r.data); }, savePost: (id, p) => pub.put(id, p, { state: 'desk' }) });
   const clipper = makeClipper({ db, secrets, saveSecret, emit, files, practice, fetch: clipFetch, add: footage.add });
   const maker = makeMaker({ db, emit, dir, port: () => server.address()?.port, getPost: id => postRow(id), editable: r => editable(r), find: findBrowser });
@@ -90,7 +91,14 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
   }
 
   const hasKey = () => practice || brain || secrets().claude || process.env.ANTHROPIC_API_KEY, needKey = () => { if (!hasKey()) fail(409, 'Add your Claude key in Connections, then the agents can start.'); };
+  /* When each service last gave a real answer. A key that was never used says so. */
+  const services = () => { const s = secrets(), at = k => db.setting(k, null), c = at('lastCheck'), m = at('mailPull'), t = at('metaPull'), last = practice ? null : db.get("SELECT MAX(ended) at FROM steps WHERE state='done' AND json_extract(proof,'$.by')='claude'").at, ok = 'It accepted your key when you connected it.';
+    return [['Claude', !practice && !!(s.claude || process.env.ANTHROPIC_API_KEY), last, ''], ['Zernio', !practice && !!s.zernio, c?.at, c?.problems?.[0] ?? ''], ['YouTube', !practice && !!s.youtube, null, ''], ['Email', mail.on(), m?.at, m?.problem ?? ''], ['Meta', meta.on(), t?.at, t?.problems?.[0] ?? ''], ['ElevenLabs', voice.on(), null, ok], ['Slack', !practice && !!s.slack, null, ok], ['Auto Clipper', clipper.on(), null, 'You signed in there.']].map(([name, on, when, note]) => ({ name, on, at: on ? when ?? null : null, note: on ? note : '' })); };
+  const proof = makeProof({ db, line, emit, practice, services });
   const api = {
+    'GET /api/proof': () => proof.view(),
+    'POST /api/proof': (_, b) => { needKey(); proof.start(Array.isArray(b.agents) ? b.agents.map(String) : null).catch(e => console.error('Agent test:', e.message)); },
+    'POST /api/proof/stop': () => proof.stop(),
     ...more.api, ...plus.api, ...footage.api, ...clipper.api, ...extra.api, ...voice.api, ...meta.api, ...team.api, ...maker.api,
     'POST /api/mail': (_, b) => mail.connect(b),
     'POST /api/quit': () => { if (!quit) fail(409, 'Stop the app where you started it.'); setTimeout(quit, 300); },

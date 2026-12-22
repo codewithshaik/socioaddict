@@ -24,3 +24,7 @@ export function blockers(p, { approval = true } = {}) {
 }
 /** The words only. The file is drawn from them after the review, so it is not part of what was reviewed. */
 export const contentDigest = p => digest({ ...p, extra: undefined, media: p.media?.filter(m => m.own).map(m => m.file) ?? [] });
+
+export const norm = u => String(u ?? '').toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/[?#].*$/, '').replace(/[/.,;:)\]]+$/, '');
+/** Every web address in some text or saved answer, each once. */
+export const urls = v => [...new Set(((typeof v === 'string' ? v : JSON.stringify(v ?? '')).match(/https?:\/\/[^\s"'<>\\)\]]+/g) ?? []).map(norm).filter(u => u.includes('.')))];

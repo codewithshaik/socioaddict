@@ -27,6 +27,8 @@ Keys are saved in `~/Agency` on your computer, readable only by your user accoun
 
 - **Home and Wizard**: type what you want to one agent. It splits the job between the others, and each conversation becomes a project.
 - **3D office and live tree**: walk into a department, click an agent, watch it work, answer its questions. The tree shows its real searches, the pages they returned, what it used or left out, and what it delivered.
+- **Live**: a map of all agents where light moves only when an agent is really working, with its words, searches and pages as they arrive, a time line, and a label on every result: real answer from Claude, or practice.
+- **Is it real?** (on the Live page): one button gives each agent a small task with a known right answer, some with a mistake hidden inside, and shows what passed. It uses your Claude credit and stops at your daily limit. In practice nothing counts as proven.
 - **Content**: board, month calendar with a theme for each weekday, media tracker and queue. One idea becomes up to 45 videos: 5 openings, 3 bodies and up to 3 treatments. Film each part once, or use moving text. Edit the script yourself, keep editing notes, and post several times a day.
 - **Footage**: every clip in one searchable library, with links to Auto Clipper and Style My Video. Videos can be made in the background, with a voice from ElevenLabs and quiet parts cut out.
 - **Content Lab**: A/B tests, what research found, breakout videos of creators you follow, what worked for you, and which openings were tried.
