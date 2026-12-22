@@ -1,0 +1,27 @@
+{
+  "name": "agency-app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Your marketing agency: 17 agents in a 3D office, on your own computer.",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "practice": "node server/index.js --practice",
+    "build": "node build.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.24.0"
+  },
+  "devDependencies": {
+    "@fontsource-variable/overpass": "^5.3.1",
+    "d3-geo": "^3.1.2",
+    "esbuild": "^0.28.2",
+    "three": "^0.188.0",
+    "topojson-client": "^3.1.0",
+    "world-atlas": "^2.0.2"
+  }
+}
