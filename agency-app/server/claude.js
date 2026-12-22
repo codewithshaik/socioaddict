@@ -40,6 +40,8 @@ export function makeClaude({ db, key, client }) {
   /** ask({agent, system, prompt, web, on, signal}) gives {text, trail, usd, tokens}. */
   async function ask({ agent, system, prompt, web = 0, on = () => {}, signal }) {
     const c = connect(), model = db.setting('model', 'claude-opus-5-6'), p = MODELS[model] ?? MODELS['claude-opus-5-6'];
+    const own = db.setting('limits', {})[agent], used = own == null ? 0 : db.get('SELECT COALESCE(SUM(usd),0) t FROM spend WHERE day=? AND agent=?', today(), agent).t; if (own != null && used >= own) throw new Stop('budget', `This agent reached its own limit of $${own} for today. You can change it under Usage.`);
+    const top = db.setting('monthCap', 0); if (top && db.get("SELECT COALESCE(SUM(usd),0) t FROM spend WHERE day LIKE ? || '%'", today().slice(0, 7)).t >= top) throw new Stop('budget', `The limit of $${top} for this month is reached. You can change it under Usage.`);
     const messages = [{ role: 'user', content: prompt }], trail = [], total = { usd: 0, tokens: 0 };
     let text = '', container;
     for (let turn = 0; turn < 6; turn++) {
@@ -55,7 +57,7 @@ export function makeClaude({ db, key, client }) {
         stream.on('contentBlock', b => { if (readBlock(b, trail)) on({ trail }); });
         msg = await stream.finalMessage();
       } catch (e) { throw explain(e); }
-      finally { release(); if (msg) { const usd = cost(msg.usage, model); total.usd += usd; total.tokens += (msg.usage.input_tokens ?? 0) + (msg.usage.output_tokens ?? 0); db.insert('spend', { day: today(), agent, usd, at: now() }); } }
+      finally { release(); if (msg) { const usd = cost(msg.usage, model); total.usd += usd; total.tokens += (msg.usage.input_tokens ?? 0) + (msg.usage.output_tokens ?? 0); db.insert('spend', { day: today(), agent, usd, at: now(), model, tokens: (msg.usage.input_tokens ?? 0) + (msg.usage.output_tokens ?? 0) }); } }
       if (msg.container?.id) container = msg.container.id;
       if (msg.stop_reason === 'pause_turn') { messages.push({ role: 'assistant', content: msg.content }); continue; }
       if (msg.stop_reason === 'refusal') throw new Stop('refusal', 'Claude declined this task. Try different words.');

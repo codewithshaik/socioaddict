@@ -9,13 +9,14 @@ import { openDb, now, today } from './db.js';
 import { AGENTS, BY, CODE_ONLY, PLATFORMS } from './agents.js';
 import { makeClaude, MODELS, Stop } from './claude.js';
 import { makePractice } from './practice.js';
-import { makePipeline, versionScenes, cleanImage, cleanCaptions } from './pipeline.js';
+import { makePipeline, versionScenes, cleanImage, cleanCaptions, cleanScript } from './pipeline.js';
 import { makeZernio } from './zernio.js';
 import { makePublisher, targets } from './publisher.js';
 import { dailyCheck, ranked, lessonsText } from './monitor.js';
 import { blockers, clean, digest } from './gate.js';
 import { makeMore } from './more.js';
 import { seedFlows, seedPractice } from './seed.js';
+import { addresses, makePlus } from './plus.js';
 
 const PUBLIC = new URL('../public/', import.meta.url).pathname;
 const TYPE = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.png': 'image/png' };
@@ -23,7 +24,7 @@ const MEDIA = { 'image/png': ['png', [0x89, 0x50, 0x4e, 0x47]], 'image/jpeg': ['
 const CSP = "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const DAY = /^\d{4}-\d\d-\d\d$/, TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-export function createApp({ dir, practice = false, password = '', hosts = [], brain, zernioFetch, ytFetch, speed = 1, timers = true }) {
+export function createApp({ dir, practice = false, password = '', hosts = [], brain, zernioFetch, ytFetch, speed = 1, timers = true, phonePort = 0, near = addresses }) {
   const files = join(dir, practice ? 'practice-files' : 'files'); mkdirSync(files, { recursive: true, mode: 0o700 });
   const db = openDb(join(dir, practice ? 'practice.db' : 'agency.db')), secretFile = join(dir, 'keys.json');
   const secrets = () => { try { return JSON.parse(readFileSync(secretFile, 'utf8')); } catch { return {}; } };
@@ -34,6 +35,7 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
   const z = makeZernio({ key: () => practice ? '' : secrets().zernio, fetch: zernioFetch }), pub = makePublisher({ db, z, files, emit });
   seedFlows(db); if (practice) seedPractice(db);
   const more = makeMore({ db, line, emit, practice, ytKey: () => practice ? '' : secrets().youtube, fetch: ytFetch });
+  const plus = makePlus({ db, line, z, emit, practice, dir, files, secrets, saveSecret, zernioOn: () => !practice && !!secrets().zernio });
   let checking = false;
 
   async function check() {
@@ -43,8 +45,8 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
   /** Every minute: planned work, the daily check and posts that are on their way. */
   async function tick(d = new Date()) {
     const day = today(d), t = d.toTimeString().slice(0, 5), auto = db.setting('auto', { on: false, time: '09:00' });
-    if (auto.on && t >= auto.time && db.setting('autoDay') !== day) { db.save('autoDay', day); const i = db.get("SELECT * FROM ideas WHERE state='planned' AND day=? ORDER BY id LIMIT 1", day); line.start(i ? `Make this planned idea: ${i.title}. ${i.note}` : '', i?.id ?? null); if (i) db.update('ideas', i.id, { state: 'making' }); }
-    await more.tick(d);
+    if (auto.on) for (const at of slots()) if (t >= at && db.setting('auto' + at) !== day) { db.save('auto' + at, day); const i = db.get("SELECT * FROM ideas WHERE state='planned' AND day=? AND (time=? OR time IS NULL) ORDER BY time IS NULL, id LIMIT 1", day, at); line.start(i ? `Make this planned idea: ${i.title}. ${i.note}` : '', i?.id ?? null); if (i) db.update('ideas', i.id, { state: 'making' }); }
+    await more.tick(d); await plus.tick(d);
     if (!practice && secrets().zernio) { if (t >= '08:00' && db.setting('checkDay') !== day) { db.save('checkDay', day); await check().catch(() => {}); } await pub.follow(); }
   }
 
@@ -53,6 +55,9 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
   const postRow = id => db.get('SELECT * FROM posts WHERE id=?', id) ?? fail(404, 'That post is gone.');
   const fail = (status, message) => { const e = new Error(message); e.status = status; throw e; };
   const editable = r => { if (r.state === 'checking') fail(409, 'The agents are checking this post. Wait for them to finish.'); if (['sent', 'published'].includes(r.state) || db.get('SELECT 1 x FROM sends WHERE post=? AND remote IS NOT NULL', r.id)) fail(409, 'This post was already sent, so it cannot be changed here.'); };
+  /** The times of a day when a post is made, earliest first. */
+  const slots = () => db.setting('slots', null) ?? [db.setting('auto', { time: '09:00' }).time];
+  const freeSlot = day => { const used = db.all("SELECT time FROM ideas WHERE day=? AND state!='gone'", day).map(i => i.time); return slots().find(s => !used.includes(s)) ?? slots().at(-1); };
   const lose = p => { p.approval = null; };
 
   function state() {
@@ -64,15 +69,19 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
       asks: db.setting('asks', {}), answers: db.setting('answers', {}), notes: db.setting('notes', {}), brand: db.setting('brand', {}), lessons: db.setting('lessons', []), pillars: db.setting('pillars', {}),
       work: db.all("SELECT agent, COUNT(*) runs, SUM(state='done') done, SUM(state='failed') failed, SUM(usd) usd, MAX(ended) last FROM steps GROUP BY agent"),
       accounts: db.all("SELECT * FROM accounts WHERE state!='gone' ORDER BY platform,name"), lastCheck: db.setting('lastCheck', null), checking,
-      settings: { platforms: db.setting('platforms', ['instagram', 'youtube', 'facebook']), model: db.setting('model', 'claude-opus-5-6'), cap: db.setting('cap', 3), auto: db.setting('auto', { on: false, time: '09:00' }), currency: db.setting('currency', 'USD'), spent: claude.spent(), models: MODELS },
+      settings: { platforms: db.setting('platforms', ['instagram', 'youtube', 'facebook']), model: db.setting('model', 'claude-opus-5-6'), cap: db.setting('cap', 3), auto: db.setting('auto', { on: false, time: '09:00' }), slots: slots(), currency: db.setting('currency', 'USD'), spent: claude.spent(), models: MODELS },
       keys: { claude: practice || !!(s.claude || process.env.ANTHROPIC_API_KEY), zernio: !practice && !!s.zernio, youtube: !practice && !!s.youtube },
-      ...more.view(),
+      ...more.view(), ...plus.view(),
     };
   }
 
   const hasKey = () => practice || brain || secrets().claude || process.env.ANTHROPIC_API_KEY, needKey = () => { if (!hasKey()) fail(409, 'Add your Claude key in Connections, then the agents can start.'); };
   const api = {
-    ...more.api,
+    ...more.api, ...plus.api,
+    ...Object.fromEntries(['POST /api/todos/:id/run', 'POST /api/talks/:id/draft', 'POST /api/ask'].map(k => [k, (...a) => { needKey(); return plus.api[k](...a); }])),
+    'POST /api/phone': async (_, b) => { if (password) fail(409, 'This server already has a password.'); plus.setPhone(b.on === false ? null : b.password); if (b.on === false) dropPhones(); await openPhone(); emit('computer'); return { places: places() }; },
+    'GET /api/phone': () => ({ on: plus.phone.on(), places: places() }),
+    'POST /api/posts/:id/notes': (id, b) => { const r = postRow(id), p = JSON.parse(r.data); p.notes = (p.notes ?? []).slice(-60); if (b.text) { const t = clean(b.text, 1000).trim(); if (t) p.notes.push({ id: randomUUID().slice(0, 8), text: t, at: now(), done: false }); } if (b.toggle) p.notes = p.notes.map(n => n.id === b.toggle ? { ...n, done: !n.done } : n); if (b.remove) p.notes = p.notes.filter(n => n.id !== b.remove); if (b.raw !== undefined) { const u = clean(b.raw, 600).trim(); if (u && !/^https:\/\/[^\s"'<>]+$/.test(u)) fail(400, 'Write the full address, starting with https://'); p.raw = u; } db.update('posts', id, { data: JSON.stringify(p) }); emit('post', { id }); },
     'POST /api/wizard': (_, b) => { needKey(); return more.api['POST /api/wizard'](_, b); },
     'POST /api/workflows/:id/run': id => { needKey(); return more.api['POST /api/workflows/:id/run'](id); },
     'GET /api/state': () => state(),
@@ -91,21 +100,23 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
     'POST /api/posts/:id/edit': (id, b) => { const r = postRow(id); editable(r); const p = JSON.parse(r.data); const before = JSON.stringify([p.captions, p.image, p.video]);
       if (b.captions) p.captions = { ...p.captions, ...cleanCaptions(b.captions, Object.keys(PLATFORMS)) }; if (b.image) p.image = cleanImage(b.image) ?? p.image;
       if (b.hook || b.body) { p.video.hook = Math.max(1, Math.min(p.video.hooks.length, +b.hook || p.video.hook)); p.video.body = Math.max(1, Math.min(p.video.bodies.length, +b.body || p.video.body)); p.video.cut = null; }
+      if (b.script && p.video) { const o = p.video, B = b.script.bodies ?? [], n = cleanScript({ hooks: o.hooks.map((h, i) => ({ ...h, ...b.script.hooks?.[i] })), bodies: o.bodies.map((x, i) => ({ ...x, scenes: x.scenes.map((s, k) => ({ ...s, ...B[i]?.[k] })) })), cta: { ...o.cta, ...b.script.cta } }); if (!n || n.hooks.length !== o.hooks.length) fail(400, 'Every opening needs words.');
+        const same = (x, y) => JSON.stringify(x ?? null) === JSON.stringify(y ?? null); n.hooks.forEach((h, i) => { if (!same(h, o.hooks[i])) delete p.clips?.['H' + (i + 1)]; }); n.bodies.forEach((x, i) => { if (!same(x, o.bodies[i])) delete p.clips?.['B' + (i + 1)]; }); if (!same(n.cta, o.cta)) delete p.clips?.C; const moved = !same([n.hooks, n.bodies, n.cta], [o.hooks, o.bodies, o.cta]); p.video = { ...o, hooks: n.hooks, bodies: n.bodies, cta: n.cta, cut: moved ? null : o.cut }; }
       if (Array.isArray(b.drop)) for (const k of b.drop) delete p.captions[k];
       if (before !== JSON.stringify([p.captions, p.image, p.video])) { p.media = p.media.filter(m => m.own); lose(p); } pub.put(id, p, { state: 'desk' }); },
     'POST /api/posts/:id/check': (id, b) => { const r = postRow(id); editable(r); line.recheck(id, clean(b.change, 2000).trim()); },
     'POST /api/posts/:id/rights': (id, b) => { const r = postRow(id); editable(r); const p = JSON.parse(r.data); p.rights = b.ok === true; pub.put(id, p); },
     'POST /api/posts/:id/use': (id, b) => { const r = postRow(id); editable(r); const p = JSON.parse(r.data); for (const m of p.media) m.use = m.file === b.file; if (b.remove) p.media = p.media.filter(m => m.file !== b.remove); lose(p); pub.put(id, p, { state: 'desk' }); },
-    'POST /api/posts/:id/approve': (id, b) => { const n = pub.approve(id, { accounts: Array.isArray(b.accounts) ? b.accounts.map(String) : [], when: b.when || null }); if (n) pub.send(id); return { sending: n }; },
+    'POST /api/posts/:id/approve': (id, b) => { const n = pub.approve(id, { accounts: Array.isArray(b.accounts) ? b.accounts.map(String) : [], when: b.when || null, extra: b.extra }); if (n) pub.send(id); return { sending: n }; },
     'POST /api/posts/:id/retry': id => { postRow(id); if (!db.get("SELECT 1 x FROM sends WHERE post=? AND remote IS NULL AND state='failed'", id)) fail(409, 'Zernio already has this post. Open Zernio to try the failed platform again.'); pub.send(id); },
     'POST /api/posts/:id/reject': id => { const r = postRow(id); editable(r); const p = JSON.parse(r.data); lose(p); db.run('DELETE FROM sends WHERE post=?', id); pub.put(id, p, { state: 'rejected' }); },
-    'POST /api/ideas': (_, b) => { const title = clean(b.title, 120).trim(); if (!title) fail(400, 'Give the idea a name.'); const id = db.insert('ideas', { title, note: clean(b.note, 1000), day: DAY.test(b.day ?? '') ? b.day : null, state: DAY.test(b.day ?? '') ? 'planned' : 'bank', source: 'you', created: now() }); emit('ideas'); return { id }; },
-    'POST /api/ideas/:id': (id, b) => { if (!db.get('SELECT 1 x FROM ideas WHERE id=?', id)) fail(404, 'That idea is gone.'); if ('day' in b) db.update('ideas', id, DAY.test(b.day ?? '') ? { day: b.day, state: 'planned' } : { day: null, state: 'bank' }); if (b.gone) db.update('ideas', id, { state: 'gone' }); emit('ideas'); },
+    'POST /api/ideas': (_, b) => { const title = clean(b.title, 120).trim(); if (!title) fail(400, 'Give the idea a name.'); const id = db.insert('ideas', { title, note: clean(b.note, 1000), day: DAY.test(b.day ?? '') ? b.day : null, time: DAY.test(b.day ?? '') ? freeSlot(b.day) : null, state: DAY.test(b.day ?? '') ? 'planned' : 'bank', source: 'you', created: now() }); emit('ideas'); return { id }; },
+    'POST /api/ideas/:id': (id, b) => { if (!db.get('SELECT 1 x FROM ideas WHERE id=?', id)) fail(404, 'That idea is gone.'); if ('day' in b) db.update('ideas', id, DAY.test(b.day ?? '') ? { day: b.day, time: TIME.test(b.time ?? '') ? b.time : freeSlot(b.day), state: 'planned' } : { day: null, time: null, state: 'bank' }); if (b.gone) db.update('ideas', id, { state: 'gone' }); emit('ideas'); },
     'POST /api/settings': (_, b) => {
       if (b.brand && typeof b.brand === 'object') db.save('brand', Object.fromEntries(['name', 'color', 'site', 'what', 'audience', 'voice', 'competitors', 'facts', 'never'].map(k => [k, clean(b.brand[k], 6000)])));
       if (Array.isArray(b.platforms)) { const p = b.platforms.filter(x => PLATFORMS[x]); if (!p.length) fail(400, 'Choose at least one platform.'); db.save('platforms', p); }
       if (MODELS[b.model]) db.save('model', b.model); if (b.cap !== undefined) { const c = Number(b.cap); if (!(c >= 0 && c <= 200)) fail(400, 'Choose a daily limit between $0 and $200.'); db.save('cap', c); }
-      if (b.auto) { if (!TIME.test(b.auto.time)) fail(400, 'Choose a time.'); db.save('auto', { on: b.auto.on === true, time: b.auto.time }); if (b.auto.on && new Date().toTimeString().slice(0, 5) >= b.auto.time) db.save('autoDay', today()); }
+      if (b.auto) { const l = [...new Set(Array.isArray(b.auto.times) ? b.auto.times : [b.auto.time])].filter(Boolean).sort(); if (!l.length || l.length > 6 || !l.every(x => TIME.test(x))) fail(400, 'Choose between one and six times.'); const was = db.setting('auto', { on: false }).on, had = slots(); db.save('auto', { on: b.auto.on === true, time: l[0] }); db.save('slots', l); if (b.auto.on) for (const x of l) if (new Date().toTimeString().slice(0, 5) >= x && !(was && had.includes(x))) db.save('auto' + x, today()); }
       if (['USD', 'INR', 'EUR', 'GBP', 'AED'].includes(b.currency)) db.save('currency', b.currency);
       if (b.pillars && typeof b.pillars === 'object') db.save('pillars', Object.fromEntries(Object.entries(b.pillars).filter(([k]) => /^[0-6]$/.test(k)).map(([k, v]) => [k, clean(v, 40)])));
       if (b.lesson) db.save('lessons', [...db.setting('lessons', []), { text: clean(b.lesson, 400), at: now(), by: 'you' }].slice(-60)); if (b.forget) db.save('lessons', db.setting('lessons', []).filter(l => l.at !== b.forget)); emit('settings'); },
@@ -118,13 +129,14 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
     'POST /api/check': async () => (await check()) ?? {},
     'POST /api/report': async () => { if (!lessonsText(db)) fail(409, 'There are no real results to report on yet.'); return { step: line.solo('analytics-reporter', 'Read the lessons and results above. Say what worked, what did not and what to make next.') }; },
   };
-  const routes = Object.entries(api).map(([k, fn]) => { const [m, p] = k.split(' '); return { m, re: new RegExp('^' + p.replace(':id', '([\\w-]+)') + '$'), fn, num: /jobs|posts|ideas|steps|projects|memory|workflows|deals|money/.test(p) }; });
+  const routes = Object.entries(api).map(([k, fn]) => { const [m, p] = k.split(' '); return { m, re: new RegExp('^' + p.replace(':id', '([\\w-]+)') + '$'), fn, num: /jobs|posts|ideas|steps|projects|memory|workflows|deals|money|todos|skills|talks|magnets/.test(p) }; });
 
   /* ---- sign-in, only used when a password is set for a server that others can reach ---- */
   const salt = db.setting('salt') ?? (() => { const v = randomBytes(32).toString('hex'); db.save('salt', v); return v; })();
   const token = exp => `${exp}.${createHmac('sha256', salt + password).update(String(exp)).digest('hex')}`;
   const same = (a, b) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
-  const signedIn = req => { if (!password) return true; const c = /(?:^|; )agency=([\w.]+)/.exec(req.headers.cookie ?? '')?.[1]; const exp = +c?.split('.')[0]; return !!c && exp > Date.now() && same(c, token(exp)); };
+  const phoneToken = exp => `${exp}.${createHmac('sha256', salt + (plus.phone.get()?.hash ?? '')).update('phone' + exp).digest('hex')}`;
+  const signedIn = req => { if (req.socket.server !== server && phones.has(req.socket.server)) { const c = /(?:^|; )agencyphone=([\w.]+)/.exec(req.headers.cookie ?? '')?.[1], exp = +c?.split('.')[0]; return plus.phone.on() && !!c && exp > Date.now() && same(c, phoneToken(exp)); } if (!password) return true; const c = /(?:^|; )agency=([\w.]+)/.exec(req.headers.cookie ?? '')?.[1]; const exp = +c?.split('.')[0]; return !!c && exp > Date.now() && same(c, token(exp)); };
   let tries = [];
 
   const json = (res, status, v) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(v ?? { ok: true })); };
@@ -151,15 +163,17 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
     res.writeHead(st, { ...h, 'content-length': b - a + 1 }); if (req.method === 'HEAD') return res.end(); createReadStream(path, { start: a, end: b }).on('error', () => res.destroy()).pipe(res);
   }
 
-  const server = http.createServer(async (req, res) => {
+  const handler = async (req, res) => {
+    const viaPhone = phones.has(req.socket.server);
     res.setHeader('content-security-policy', CSP); res.setHeader('x-content-type-options', 'nosniff'); res.setHeader('referrer-policy', 'no-referrer'); res.setHeader('cross-origin-resource-policy', 'same-origin');
     try {
       /* A web page elsewhere must not be able to reach this app: only known names, and writes only from our own pages. */
-      const host = (req.headers.host ?? '').toLowerCase(), name = host.replace(/:\d+$/, ''); if (!['127.0.0.1', 'localhost', ...hosts].includes(name)) fail(403, 'Open the app from its own address.');
+      const host = (req.headers.host ?? '').toLowerCase(), name = host.replace(/:\d+$/, ''); if (!(viaPhone ? [phones.get(req.socket.server)] : ['127.0.0.1', 'localhost', ...hosts]).includes(name)) fail(403, 'Open the app from its own address.');
       const url = new URL(req.url, 'http://app'), path = url.pathname;
       if (!['GET', 'HEAD'].includes(req.method)) { let o; try { o = new URL(req.headers.origin).host.toLowerCase(); } catch { /* none */ } if (o !== host) fail(403, 'This request did not come from the app.'); }
-      if (path === '/api/login' && req.method === 'POST') { const b = await body(req); tries = tries.filter(t => t > Date.now() - 15 * 6e4); if (tries.length >= 10) fail(429, 'Too many tries. Wait 15 minutes.'); if (!password || !same(String(b.password ?? ''), password)) { tries.push(Date.now()); fail(401, 'That password is not right.'); } const exp = Date.now() + 30 * 864e5; res.setHeader('set-cookie', `agency=${token(exp)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000${hosts.length ? '; Secure' : ''}`); return json(res, 200); }
+      if (path === '/api/login' && req.method === 'POST') { const b = await body(req); tries = tries.filter(t => t > Date.now() - 15 * 6e4); if (tries.length >= 10) fail(429, 'Too many tries. Wait 15 minutes.'); if (viaPhone ? !plus.phone.check(b.password ?? '') : !password || !same(String(b.password ?? ''), password)) { tries.push(Date.now()); fail(401, 'That password is not right.'); } const exp = Date.now() + 30 * 864e5; if (viaPhone) { res.setHeader('set-cookie', `agencyphone=${phoneToken(exp)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000`); return json(res, 200); } res.setHeader('set-cookie', `agency=${token(exp)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000${hosts.length ? '; Secure' : ''}`); return json(res, 200); }
       if (path.startsWith('/api/') || path.startsWith('/files/')) if (!signedIn(req)) fail(401, 'Sign in first.');
+      if (viaPhone && req.method === 'POST' && ['/api/keys', '/api/phone'].includes(path)) fail(403, 'Change this on the computer itself.');
       if (path === '/api/events') { res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' }); res.write(': open\n\n'); listeners.add(res); const beat = setInterval(() => res.write(': beat\n\n'), 25e3); req.on('close', () => { clearInterval(beat); listeners.delete(res); }); return; }
       const up = /^\/api\/posts\/(\d+)\/file$/.exec(path); if (up && req.method === 'POST') return await upload(req, res, +up[1]);
       for (const r of routes) { const m = r.m === req.method && r.re.exec(path); if (m) return json(res, 200, await r.fn(r.num && m[1] ? +m[1] : m[1], req.method === 'POST' ? await body(req) : null)); }
@@ -172,7 +186,15 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
       const status = e.status && e.status < 600 && !(e instanceof Stop) ? e.status : e instanceof Stop ? 409 : e instanceof URIError ? 400 : 500; if (status === 500) console.error(e);
       if (res.headersSent) return res.destroy(); json(res, status, { error: status === 500 ? 'Something went wrong in the app. The Terminal window shows the details.' : e.message });
     }
-  });
-  const timer = timers ? setInterval(() => tick().catch(e => console.error('Timer:', e.message)), 30e3) : null;
-  return { server, db, line, pub, tick, check, state, more, resume: () => { more.resume(); line.resume(); }, async close() { clearInterval(timer); more.close(); line.close(); for (const r of listeners) r.end(); await new Promise(r => { server.close(r); server.closeAllConnections(); }); await new Promise(r => setTimeout(r, 30)); db.close(); } };
+  };
+  /* The phone doors: one for each private address of this computer, each of them behind the phone password. */
+  const phones = new Map(), server = http.createServer(handler), phoneAt = () => phonePort || (server.address()?.port ?? 0) + 10;
+  const places = () => near().map(a => ({ ...a, url: `http://${a.ip}:${phoneAt()}`, open: [...phones].some(([s, ip]) => ip === a.ip && s.listening) }));
+  const dropPhones = () => { for (const s of phones.keys()) { s.close(); s.closeAllConnections(); } phones.clear(); };
+  async function openPhone() {
+    const want = plus.phone.on() && !password ? near().map(a => a.ip) : []; for (const [s, ip] of phones) if (!want.includes(ip)) { s.close(); s.closeAllConnections(); phones.delete(s); }
+    for (const ip of want) if (![...phones.values()].includes(ip)) { const s = http.createServer(handler); phones.set(s, ip); await new Promise(ok => { s.once('error', e => { phones.delete(s); console.error('Phone access:', e.message); ok(); }); s.listen(phoneAt(), ip, ok); }); }
+  }
+  const timer = timers ? setInterval(() => { tick().catch(e => console.error('Timer:', e.message)); openPhone(); }, 30e3) : null;
+  return { server, db, line, pub, tick, check, state, more, openPhone, resume: () => { plus.resume(); more.resume(); line.resume(); openPhone(); }, async close() { clearInterval(timer); dropPhones(); plus.close(); more.close(); line.close(); for (const r of listeners) r.end(); await new Promise(r => { server.close(r); server.closeAllConnections(); }); await new Promise(r => setTimeout(r, 30)); db.close(); } };
 }

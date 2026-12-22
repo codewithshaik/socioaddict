@@ -25,12 +25,15 @@ Keys are saved in `~/Agency` on your computer, readable only by your user accoun
 
 - **Home and Wizard**: type what you want to one agent. It splits the job between the others, and each conversation becomes a project.
 - **3D office and live tree**: walk into a department, click an agent, watch it work, answer its questions. The tree shows its real searches, the pages they returned, what it used or left out, and what it delivered.
-- **Content**: board, month calendar with a theme for each weekday, media tracker and queue. One idea becomes up to 24 videos: 4 openings, 3 bodies, 2 looks. Film each part once, or use moving text.
+- **Content**: board, month calendar with a theme for each weekday, media tracker and queue. One idea becomes up to 45 videos: 5 openings, 3 bodies and up to 3 treatments. Film each part once, or use moving text. Edit the script yourself, keep editing notes, and post several times a day.
 - **Content Lab**: what research found, breakout videos of creators you follow, what worked for you, and which openings were tried.
 - **Results**: a 3D city, tables, post ranking and audience groups, read from Zernio every day. Results go back to the agents.
-- **Business**: lead globe, deals, finances (you write these down yourself) and an inbox for everything that waits for you.
-- **Agents**: performance, skills, a blueprint of the whole system, and workflows you build by joining steps.
-- **Brain**: one shared memory that every agent reads before it starts.
+- **Inbox and tasks**: questions from agents, comments and direct messages (through Zernio) with drafted replies that you send, and one list of work for you and the agents.
+- **Business**: funnel, lead sources, deal journeys, lead magnets with tracking links, ads from a file, lead globe, deals and finances.
+- **Agents**: performance, skills (write your own or bring in a SKILL.md), a blueprint of the whole system, and workflows you build by joining steps.
+- **Brain**: one shared memory that every agent reads before it starts. Ask it a question and it shows the notes it used.
+- **Usage and This computer**: spending and limits for each agent, safety copies, and a password to open the app on your phone.
+- **Progress**: what is finished and what is still pending.
 
 Nothing is posted without your approval. A change after approval needs a new check and a new approval.
 
@@ -38,7 +41,8 @@ Nothing is posted without your approval. A change after approval needs a new che
 
 - The computer must be awake and the app open for daily work.
 - Text videos have no sound. Filmed clips keep theirs. Agents check the script, not your footage.
-- Comments, direct messages, email, Slack, WhatsApp and bank accounts are not connected.
+- Email, Slack and bank accounts are not connected. Ad numbers come from a file, not a live link.
+- Phone access on your home Wi-Fi is not encrypted. Use it only on Wi-Fi you trust, or through Tailscale.
 - Platforms report audience groups, never people.
 
 ## Moving to a server later

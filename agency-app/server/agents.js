@@ -28,7 +28,7 @@ export const AGENTS = [
     'Score each idea out of 100: audience relevance 25, practical value 20, timeliness 15, hook 15, original angle 10, can be shown on screen 10, reliable source 5.',
     'Pick one idea whose facts have sources. Test one thing at a time, so the result teaches something.'], ['Scores are editorial estimates, never predictions of views.', FACTS]),
   A('video-scriptwriter', 'Video scriptwriter', 'Creative', 'Writes hooks and short video scripts', 'Write one idea as a short video that can be cut into many versions.', [
-    'Write four hooks that differ in approach, each under 14 words.',
+    'Write five hooks that differ in approach, each under 14 words.',
     'Write three different bodies for the same idea, so hooks and bodies can be mixed and tested.',
     'Every scene has spoken words and short words on screen, and must work as text on a plain background.',
     'Deliver the promise of the hook before the call to action. Write the way people speak: short sentences, no filler.'], ['Do not promise views, income or growth.', 'Never write a made-up personal story or customer result.']),

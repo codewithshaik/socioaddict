@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, chmodSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { TABLES } from './more.js';
+import { PLUS_TABLES, migrate } from './plus.js';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT NOT NULL);
@@ -28,7 +29,7 @@ export function openDb(file) {
   const db = new DatabaseSync(file);
   if (file !== ':memory:') chmodSync(file, 0o600);
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
-  db.exec(SCHEMA + TABLES);
+  db.exec(SCHEMA + TABLES + PLUS_TABLES); migrate(db);
   const cache = new Map();
   const q = sql => cache.get(sql) ?? cache.set(sql, db.prepare(sql)).get(sql);
   const api = {

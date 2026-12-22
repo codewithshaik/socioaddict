@@ -3,6 +3,7 @@
 import { openAsBlob } from 'node:fs';
 import { Stop } from './claude.js';
 const NAME = { twitter: 'x' }, BACK = { x: 'twitter' };
+const https = u => /^https:\/\//.test(u ?? '') ? u : null;
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
 export function makeZernio({ key, base = 'https://api.zernio.com/v2', fetch: f = fetch }) {
@@ -31,10 +32,10 @@ export function makeZernio({ key, base = 'https://api.zernio.com/v2', fetch: f =
       return one(await call('POST', `/media/uploads/${encodeURIComponent(u.id)}/complete`)).url ?? u.url;
     },
     /** One approved post to many accounts. The same key can be sent twice without posting twice. */
-    async post({ key: idem, title, media, targets, when }) {
+    async post({ key: idem, title, media, targets, when, extra }) {
       const r = one(await call('POST', '/posts', { headers: { 'idempotency-key': idem }, body: {
         title, content: targets[0].caption, mediaItems: media,
-        platforms: targets.map(t => ({ platform: BACK[t.platform] ?? t.platform, accountId: t.account, customContent: t.caption, ...(t.platform === 'youtube' ? { platformOptions: { title: t.caption.split('\n')[0].slice(0, 100), visibility: 'public', madeForKids: false } } : {}) })),
+        platforms: targets.map(t => ({ platform: BACK[t.platform] ?? t.platform, accountId: t.account, customContent: t.caption, ...(t.platform === 'youtube' ? { platformOptions: { title: t.caption.split('\n')[0].slice(0, 100), visibility: 'public', madeForKids: false } } : t.platform === 'instagram' && (extra?.first || extra?.trial) ? { platformOptions: { ...(extra.first ? { firstComment: extra.first } : {}), ...(extra.trial && media[0]?.type === 'video' ? { trialParams: { graduationStrategy: extra.trial } } : {}) } } : {}) })),
         ...(when ? { scheduledFor: when } : { publishNow: true }) } }));
       const id = r.id ?? r.postId; if (!id) throw new Stop('zernio', 'Zernio took the post but gave no number for it. Check Zernio before trying again.');
       return String(id);
@@ -42,6 +43,13 @@ export function makeZernio({ key, base = 'https://api.zernio.com/v2', fetch: f =
     async state(id) { const p = one(await call('GET', `/posts/${encodeURIComponent(id)}`)); return (p.platforms ?? []).map(x => ({ account: String(x.accountId?.id ?? x.accountId), state: x.status, url: /^https:\/\//.test(x.platformPostUrl ?? '') ? x.platformPostUrl : null, error: x.error?.message ?? x.errorMessage ?? null })); },
     days: (ids, from, to) => pages(`/metrics/accounts?accountId=${ids.map(encodeURIComponent).join()}&metrics=followers,views,reach,likes,comments,shares,saves&granularity=day&attribution=received&fromDate=${from}&toDate=${to}&limit=100`),
     posts: (ids, from, to) => pages(`/metrics/posts?accountId=${ids.map(encodeURIComponent).join()}&include=post&fromDate=${from}&toDate=${to}&limit=100`),
+    /* Comments and messages. Field names were read from the same pages on the same day. */
+    commented: async since => (await pages(`/comments/posts?limit=100&minComments=1&sort=created-desc&since=${encodeURIComponent(since)}`)).filter(p => !p.isAd).map(p => ({ id: String(p.id), account: String(p.accountId), platform: NAME[p.platform] ?? p.platform, title: String(p.content ?? '').split('\n')[0], url: https(p.permalink) })),
+    comments: async (account, post) => (await pages(`/comments?limit=100&accountId=${encodeURIComponent(account)}&postId=${encodeURIComponent(post)}`)).map(c => ({ id: String(c.id), who: c.from?.name || c.from?.username || 'Someone', own: c.from?.isOwner === true, text: String(c.message ?? ''), at: c.createdTime ?? new Date().toISOString(), url: https(c.url), answered: (c.replies ?? []).some(r => r.from?.isOwner) })),
+    conversations: async () => (await pages('/conversations?limit=100&include=unreadCount')).map(c => ({ id: String(c.id), account: String(c.accountId), platform: NAME[c.platform] ?? c.platform, who: c.participantName || c.participantUsername || 'Someone', text: String(c.lastMessage ?? ''), at: c.updatedAt ?? c.updatedTime ?? new Date().toISOString(), url: https(c.url), unread: (c.unreadCount ?? 0) > 0 })),
+    messages: async id => ((await call('GET', `/conversations/${encodeURIComponent(id)}/messages?limit=50&sort=sent-desc`)).data ?? []).map(m => ({ mine: m.direction === 'outgoing', text: String(m.message ?? m.text ?? m.content ?? ''), at: m.sentAt ?? m.createdAt ?? null })),
+    replyComment: (id, text, key) => call('POST', `/comments/${encodeURIComponent(id)}/replies`, { headers: { 'idempotency-key': key }, body: { text } }),
+    sendMessage: (id, text, key) => call('POST', '/messages', { headers: { 'idempotency-key': key }, body: { conversationId: id, message: text } }),
     audience: id => pages(`/metrics/insights?accountId=${encodeURIComponent(id)}&groupBy=demographic`),
   };
 }

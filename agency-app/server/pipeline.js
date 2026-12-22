@@ -5,6 +5,7 @@ import { now, today } from './db.js';
 import { clean, isUrl, contentDigest } from './gate.js';
 import { lessonsText } from './monitor.js';
 import { recall, remember } from './more.js';
+import { skillsFor } from './plus.js';
 
 const J = '\n\nReply with one JSON object in exactly this shape and nothing else. Leave "ask" empty unless one short answer from the owner would really improve your next job.\n';
 const FIND = '{"summary":"one sentence","findings":[{"title":"max 12 words","why":"max 25 words","date":"YYYY-MM-DD or empty","url":"https address of its source"}],"dropped":[{"url":"https address you opened but will not use","why":"max 9 words"}],"ask":""}';
@@ -50,7 +51,7 @@ export function makePipeline({ db, brain, emit, practice }) {
       else if (Date.now() - last > 350) { last = Date.now(); emit('say', { id, agent, text: text.slice(-700) }); }
     };
     try {
-      const note = db.setting('notes', {})[agent]; let out = null, extra = '';
+      const note = [db.setting('notes', {})[agent], skillsFor(db, agent)].filter(Boolean).join('\n\n'); let out = null, extra = '';
       for (let go = 0; go < 2 && !out; go++) {
         const r = await brain.ask({ agent, key, system: system(BY[agent], note), prompt: prompt + extra, web, on, signal: ctl.signal });
         usd += r.usd; tokens += r.tokens; db.update('steps', id, { usd, tokens, trail: JSON.stringify(r.trail) });
@@ -118,7 +119,7 @@ export function makePipeline({ db, brain, emit, practice }) {
     const [c, i, s] = await Promise.all([
       step(j.id, 'copy', 'copywriter', base('copywriter') + brief + `\n\nWrite one caption for each of: ${plats.join(', ')}. Use those names as the keys.\n${plats.map(p => `${p}: ${PLATFORMS[p].guide}`).join('\n')}` + J + SHAPE.copy, { ok: v => Object.keys(cleanCaptions(v.captions, plats)).length }),
       step(j.id, 'image', 'visual-designer', base('visual-designer') + brief + '\n\nWrite the words for one 1080 by 1350 image: a headline, 3 to 5 rows with a label and a value, and a footer.' + J + SHAPE.image, { ok: v => v.image?.headline }),
-      step(j.id, 'script', 'video-scriptwriter', base('video-scriptwriter') + brief + '\n\nWrite 4 hooks, 3 bodies of 3 to 5 scenes, and one call to action. Any hook must work with any body.' + J + SHAPE.script, { ok: v => !!cleanScript(v) })]);
+      step(j.id, 'script', 'video-scriptwriter', base('video-scriptwriter') + brief + '\n\nWrite 5 hooks, 3 bodies of 3 to 5 scenes, and one call to action. Any hook must work with any body.' + J + SHAPE.script, { ok: v => !!cleanScript(v) })]);
     const post = { title: clean(plan.pick.title, 90), goal: clean(plan.pick.goal, 200), facts: list(plan.pick.facts).slice(0, 12), captions: cleanCaptions(c.captions, plats), image: cleanImage(i.image), video: cleanScript(s), media: [], claims: null, review: null, approval: null, rights: false };
     stage(j.id, 'Video');
     const pick = await step(j.id, 'pick', 'clip-producer', base('clip-producer') + `\n\n<work>\n${JSON.stringify(post.video)}\n</work>\n\nChoose the best hook number and body number.` + J + SHAPE.pick, { ok: v => Number.isInteger(v.hook) });

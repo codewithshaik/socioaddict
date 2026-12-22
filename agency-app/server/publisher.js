@@ -1,7 +1,7 @@
 /* The Publisher: sends exactly what was approved, once, and brings the live links back. */
 import { join } from 'node:path';
 import { now } from './db.js';
-import { blockers, digest } from './gate.js';
+import { blockers, clean, digest } from './gate.js';
 import { Stop } from './claude.js';
 const VIDEO_ONLY = new Set(['youtube', 'tiktok']);
 const kind = m => m.type.startsWith('video/') ? 'video' : 'image';
@@ -26,7 +26,7 @@ export function makePublisher({ db, z, files, emit }) {
       if (Date.now() - Date.parse(post.approval.at) > 23 * 36e5) throw new Stop('gate', 'This approval is a day old. Check your accounts, then approve it again.');
       const m = pickMedia(post.media); db.run("UPDATE sends SET state='sending', error=NULL, updated=? WHERE post=? AND remote IS NULL", now(), id); emit('post', { id });
       if (!m.remote) { m.remote = await z.upload(join(files, m.file), m); put(id, post); }
-      const remote = await z.post({ key: `agency-${id}-${Date.parse(post.approval.at)}`, title: post.title, media: [{ type: kind(m), url: m.remote }], targets: rows.map(r => ({ account: r.account, platform: r.platform, caption: post.captions[r.platform] })), when: row.planned && Date.parse(row.planned) > Date.now() + 6e4 ? row.planned : null });
+      const remote = await z.post({ key: `agency-${id}-${Date.parse(post.approval.at)}`, title: post.title, media: [{ type: kind(m), url: m.remote }], targets: rows.map(r => ({ account: r.account, platform: r.platform, caption: post.captions[r.platform] })), extra: post.extra, when: row.planned && Date.parse(row.planned) > Date.now() + 6e4 ? row.planned : null });
       db.run("UPDATE sends SET state='sent', remote=?, updated=? WHERE post=? AND remote IS NULL", remote, now(), id);
       db.update('posts', id, { state: 'sent' }); emit('post', { id });
     } catch (e) { db.run("UPDATE sends SET state='failed', error=?, updated=? WHERE post=? AND remote IS NULL", e.message, now(), id); db.update('posts', id, { state: 'problem' }); emit('post', { id }); }
@@ -40,11 +40,12 @@ export function makePublisher({ db, z, files, emit }) {
   }
   return {
     send, follow, load, put,
-    approve(id, { accounts, when }) {
+    approve(id, { accounts, when, extra }) {
       const { post } = load(id), no = blockers(post, { approval: false }); if (no.length) throw new Stop('gate', no.join(' '));
       if (db.get("SELECT 1 x FROM sends WHERE post=? AND remote IS NOT NULL AND state!='failed'", id)) throw new Stop('gate', 'This post was already sent.');
       if (when && !(Date.parse(when) > Date.now())) throw new Stop('input', 'Choose a time in the future.');
       const ok = targets(db, post).filter(t => !t.why && accounts.includes(t.id)); if (accounts.length !== ok.length) throw new Stop('input', 'One of these accounts cannot take this post.');
+      post.extra = { first: clean(extra?.first, 2000).trim(), trial: ['MANUAL', 'SS_PERFORMANCE'].includes(extra?.trial) ? extra.trial : '' }; if (!post.extra.first && !post.extra.trial) delete post.extra; else if (!ok.some(t => t.platform === 'instagram')) throw new Stop('input', 'The first comment and trial reels are for Instagram only.'); if (post.extra?.trial && kind(pickMedia(post.media)) !== 'video') throw new Stop('input', 'A trial reel needs a video. Choose one first.');
       post.approval = { at: now(), digest: digest(post) }; db.run('DELETE FROM sends WHERE post=?', id);
       for (const t of ok) db.insert('sends', { post: id, account: t.id, platform: t.platform, state: 'waiting', updated: now() });
       put(id, post, { state: 'approved', planned: when ? new Date(when).toISOString() : null });

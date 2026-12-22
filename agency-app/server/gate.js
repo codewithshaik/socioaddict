@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 const sorted = v => v === null || typeof v !== 'object' ? v ?? null : Array.isArray(v) ? v.map(sorted) : Object.fromEntries(Object.keys(v).sort().map(k => [k, sorted(v[k])]));
 /** A fingerprint of everything the public would see. */
-export const digest = p => createHash('sha256').update(JSON.stringify(sorted({ captions: p.captions ?? {}, image: p.image ?? null, video: p.video ?? null, media: p.media?.map(m => m.file ? { file: m.file, use: !!m.use } : m) ?? null, claims: p.claims ?? null }))).digest('hex');
+export const digest = p => createHash('sha256').update(JSON.stringify(sorted({ captions: p.captions ?? {}, image: p.image ?? null, video: p.video ?? null, media: p.media?.map(m => m.file ? { file: m.file, use: !!m.use } : m) ?? null, claims: p.claims ?? null, ...(p.extra ? { extra: p.extra } : {}) }))).digest('hex');
 export const clean = (s, n = 4000) => String(s ?? '').slice(0, n);
 export const isUrl = u => /^https:\/\/[^\s"'<>]+$/.test(u ?? '');
 
@@ -23,4 +23,4 @@ export function blockers(p, { approval = true } = {}) {
   return no;
 }
 /** The words only. The file is drawn from them after the review, so it is not part of what was reviewed. */
-export const contentDigest = p => digest({ ...p, media: p.media?.filter(m => m.own).map(m => m.file) ?? [] });
+export const contentDigest = p => digest({ ...p, extra: undefined, media: p.media?.filter(m => m.own).map(m => m.file) ?? [] });
