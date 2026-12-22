@@ -1,4 +1,5 @@
 /* The footage library, and the owner's Auto Clipper account beside it. */
+import { studio } from './extra-view.js';
 import { $, S, esc, draw, btn, call, toast, ago } from './core.js';
 let L = null, C = null, q = '', src = '', open = null, busy = false, own = false, picks = null, loading = false, form = {};
 export const stale = t => { if (t !== 'clipper') L = null; if (t !== 'footage' && t !== 'post') C = null; };
@@ -29,11 +30,11 @@ function detail(f) {
   ${f.uses.length ? `<p><small>Used in ${f.uses.map(u => `<a href="#posts/${u.id}">${esc(u.title)}</a>`).join(', ')}</small></p>` : btn('footgone', 'Delete this footage', 'text', `data-id="${f.id}"`)}</section>`;
 }
 export async function footage(force) {
-  if ((!L || !C) && !loading) { loading = true; try { [L, C] = await Promise.all([L ?? call('/footage'), C ?? call('/clipper')]); } catch (e) { loading = false; return toast(e.message); } loading = false; } if (!L || !C) return; const l = L.filter(f => (!src || (src === 'you') === (f.source === 'you')) && fits(f)), cur = L.find(f => f.id === open);
+  if ((!L || !C) && !loading) { loading = true; try { [L, C] = await Promise.all([L ?? call('/footage'), C ?? (S.data.me?.role === 'editor' ? { on: false } : call('/clipper'))]); } catch (e) { loading = false; return toast(e.message); } loading = false; } if (!L || !C) return; const l = L.filter(f => (!src || { you: 'you', clip: 'Auto Clipper', smv: 'Style My Video' }[src] === f.source) && fits(f)), cur = L.find(f => f.id === open);
   if (!$('#f-list')) $('#footage').innerHTML = '<header class="top"><div><h1>Footage</h1><p>Everything you filmed or brought in. Search by name, words, tags or what can be seen.</p></div><div class="acts"><input id="f-q" type="search" placeholder="Search your footage" aria-label="Search your footage"><label class="file">Add videos or photos<input type="file" id="f-add" multiple accept="video/mp4,video/quicktime,video/webm,image/png,image/jpeg"></label></div></header><div class="split foot"><div><div id="f-tabs"></div><div id="f-list"></div></div><div class="stack"><div id="f-side"></div><div id="f-acc"></div></div></div>';
-  draw($('#f-tabs'), L.length ? `<div class="tabs">${[['', 'All'], ['you', 'Added by you'], ['clip', 'From Auto Clipper']].map(([k, n]) => btn('fsrc', n, '', `data-id="${k}" aria-pressed="${k === src}"`)).join('')}</div>` : '', force);
+  draw($('#f-tabs'), L.length ? `<div class="tabs">${[['', 'All'], ['you', 'Added by you'], ['clip', 'From Auto Clipper'], ['smv', 'From Style My Video']].map(([k, n]) => btn('fsrc', n, '', `data-id="${k}" aria-pressed="${k === src}"`)).join('')}</div>` : '', force);
   draw($('#f-list'), l.length ? `<div class="reel">${l.map(f => `<button data-do="foot" data-id="${f.id}" aria-pressed="${f.id === open}">${show(f)}<b>${esc(f.title)}</b><small>${[len(f.secs), f.uses.length ? `in ${f.uses.length} ${f.uses.length === 1 ? 'post' : 'posts'}` : 'not used yet'].filter(Boolean).join(', ')}</small></button>`).join('')}</div>` : `<p class="none panel">${L.length ? 'Nothing matches your search.' : 'No footage yet. Add a video from this computer, or bring clips in from Auto Clipper.'}</p>`, force);
-  draw($('#f-side'), cur ? detail(cur) : '', force); draw($('#f-acc'), account(), force);
+  draw($('#f-side'), cur ? detail(cur) : '', force); draw($('#f-acc'), account() + studio(), force);
 }
 /** Up to four still pictures from a video or photo, small enough to send. */
 async function frames(f) {

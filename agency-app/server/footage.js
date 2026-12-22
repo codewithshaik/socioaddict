@@ -13,10 +13,10 @@ export function makeFootage({ db, line, emit, files, receive, getPost, savePost 
   const row = id => db.get('SELECT * FROM footage WHERE id=?', id) ?? fail(404, 'That footage is gone.');
   const uses = file => db.all('SELECT id, title FROM posts WHERE instr(data, ?) > 0', file);
   /** Adds a clip that came from Auto Clipper. False means it was already here. */
-  async function add({ streams, path, key, title, words, secs, note }) {
+  async function add({ streams, path, key, title, words, secs, note, source = 'Auto Clipper' }) {
     if (db.get('SELECT 1 x FROM footage WHERE key=?', key)) return false; const file = `${randomUUID()}.mp4`, to = join(files, file);
     try { if (streams) await pipe(...streams(), createWriteStream(to, { mode: 0o600 })); else { copyFileSync(path, to); chmodSync(to, 0o600); } if (!film(to)) fail(502, 'A clip in this export is not a video that can be used.'); } catch (e) { if (existsSync(to)) unlinkSync(to); throw e; }
-    db.insert('footage', { file, type: 'video/mp4', size: statSync(to).size, secs, title: clean(title, 120), words: clean(words, 4000), note: clean(note, 1000), source: 'Auto Clipper', key, created: now() }); emit('footage'); return true;
+    db.insert('footage', { file, type: 'video/mp4', size: statSync(to).size, secs, title: clean(title, 120), words: clean(words, 4000), note: clean(note, 1000), source, key, created: now() }); emit('footage'); return true;
   }
   async function upload(req) {
     const f = await receive(req), secs = Number(req.headers['x-secs']), title = clean(decodeURIComponent(req.headers['x-name'] ?? ''), 120).replace(/\.\w{2,4}$/, '').trim() || 'New footage'; const id = db.insert('footage', { file: f.name, type: f.type, size: f.size, secs: secs > 0 && secs < 1e6 ? secs : null, title, created: now() }); emit('footage'); return { id };

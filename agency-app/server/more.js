@@ -48,7 +48,7 @@ export function cleanFlow(d) {
 }
 const median = v => { v = [...v].sort((a, b) => a - b); const n = v.length; return n ? n % 2 ? v[n >> 1] : (v[n / 2 - 1] + v[n / 2]) / 2 : 0; };
 
-export function makeMore({ db, line, brain, emit, practice, ytKey, fetch: get = globalThis.fetch }) {
+export function makeMore({ db, line, brain, emit, practice, ytKey, meta, fetch: get = globalThis.fetch }) {
   let closed = false; const active = new Set();
 
   /* ---- the Wizard ---- */
@@ -111,16 +111,17 @@ export function makeMore({ db, line, brain, emit, practice, ytKey, fetch: get = 
     const ids = (await yt('playlistItems', { part: 'contentDetails', playlistId: c.uploads, maxResults: 50 })).items?.map(i => i.contentDetails.videoId) ?? []; if (!ids.length) return;
     for (const v of (await yt('videos', { part: 'snippet,statistics', id: ids.join() })).items ?? []) db.run('INSERT INTO videos (id,creator,title,published,views,likes,comments,at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,views=excluded.views,likes=excluded.likes,comments=excluded.comments,at=excluded.at', v.id, c.id, clean(v.snippet.title, 200), v.snippet.publishedAt, n(v.statistics?.viewCount), n(v.statistics?.likeCount), n(v.statistics?.commentCount), now());
   }
-  async function track(handle) {
+  async function track(handle, platform = 'youtube') {
+    if (platform === 'instagram') { const u = /(?:instagram\.com\/)?@?([\w.]{1,30})\/?(?:\?.*)?$/.exec(String(handle).trim())?.[1]; if (!u) fail(400, 'Write the Instagram name, like @name.'); const c = await meta.creator(u); db.run("INSERT INTO creators (id,handle,name,followers,uploads,at,platform) VALUES (?,?,?,?,'',?,'instagram') ON CONFLICT(id) DO UPDATE SET handle=excluded.handle,name=excluded.name,followers=excluded.followers,error=NULL,at=excluded.at", c.id, c.handle, c.name, c.followers, now()); for (const v of c.videos) db.run('INSERT INTO videos (id,creator,title,published,views,likes,comments,at,url) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,views=excluded.views,likes=excluded.likes,comments=excluded.comments,at=excluded.at,url=excluded.url', v.id, c.id, v.title, v.published, v.views, v.likes, v.comments, now(), v.url); emit('creators'); return { id: c.id }; }
     const h = /(?:youtube\.com\/)?@?([\w.-]{3,40})\/?$/.exec(String(handle).trim())?.[1]; if (!h) fail(400, 'Write the YouTube name, like @name.');
     const c = (await yt('channels', { part: 'snippet,statistics,contentDetails', forHandle: '@' + h })).items?.[0]; if (!c) fail(404, `YouTube has no channel called @${h}.`);
     const row = { id: c.id, uploads: c.contentDetails.relatedPlaylists.uploads };
     db.run('INSERT INTO creators (id,handle,name,followers,uploads,at) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,followers=excluded.followers,uploads=excluded.uploads,error=NULL,at=excluded.at', c.id, '@' + h, clean(c.snippet.title, 100), c.statistics?.hiddenSubscriberCount ? null : n(c.statistics?.subscriberCount), row.uploads, now()); await pull(row); emit('creators'); return { id: c.id };
   }
-  async function refresh() { for (const c of db.all('SELECT * FROM creators')) try { await track(c.handle); } catch (e) { db.update('creators', c.id, { error: e.message }); } emit('creators'); }
+  async function refresh() { for (const c of db.all('SELECT * FROM creators')) try { await track(c.handle, c.platform); } catch (e) { db.update('creators', c.id, { error: e.message }); } emit('creators'); }
   /** Each video against the middle video of its own channel, once ten are known. */
   function breakouts() {
-    const out = []; for (const [id, l] of Map.groupBy(db.all('SELECT * FROM videos WHERE views IS NOT NULL'), v => v.creator)) { const mid = median(l.map(v => v.views)); for (const v of l) out.push({ ...v, url: `https://www.youtube.com/watch?v=${v.id}`, times: l.length >= 10 && mid ? v.views / mid : null }); }
+    const out = []; for (const [id, l] of Map.groupBy(db.all('SELECT * FROM videos WHERE views IS NOT NULL'), v => v.creator)) { const mid = median(l.map(v => v.views)); for (const v of l) out.push({ ...v, url: v.url || (v.id.startsWith('ig-') ? '' : `https://www.youtube.com/watch?v=${v.id}`), times: l.length >= 10 && mid ? v.views / mid : null }); }
     return out.sort((a, b) => (b.times ?? 0) - (a.times ?? 0));
   }
 
@@ -158,7 +159,7 @@ export function makeMore({ db, line, brain, emit, practice, ytKey, fetch: get = 
     'POST /api/workflows/:id/run': id => launch(id),
     'POST /api/workflows/:id/yes': (id, b) => { const r = db.get("SELECT * FROM runs WHERE workflow=? AND state='you' ORDER BY id DESC LIMIT 1", id) ?? fail(409, 'Nothing is waiting here.'), d = JSON.parse(r.data), s = d[b.node]; if (s?.state !== 'you') fail(409, 'This step is not waiting.'); if (b.ok) { s.state = 'done'; db.update('runs', r.id, { data: JSON.stringify(d) }); go(r.id).catch(e => console.error('Workflow:', e.message)); } else { s.state = 'failed'; s.error = 'You said no.'; db.update('runs', r.id, { data: JSON.stringify(d), state: 'stopped', ended: now() }); emit('run', {}); } },
     'POST /api/workflows/:id/delete': id => { if (db.get("SELECT 1 x FROM runs WHERE workflow=? AND state='working'", id)) fail(409, 'Wait until this run is finished.'); db.run('DELETE FROM runs WHERE workflow=?', id); db.run('DELETE FROM workflows WHERE id=?', id); emit('run', {}); },
-    'POST /api/creators': (_, b) => track(b.handle), 'POST /api/creators/:id/forget': id => { db.run('DELETE FROM videos WHERE creator=?', id); db.run('DELETE FROM creators WHERE id=?', id); emit('creators'); },
+    'POST /api/creators': (_, b) => track(b.handle, b.platform === 'instagram' ? 'instagram' : 'youtube'), 'POST /api/creators/:id/forget': id => { db.run('DELETE FROM videos WHERE creator=?', id); db.run('DELETE FROM creators WHERE id=?', id); emit('creators'); },
     'POST /api/deals': (_, b) => { const name = clean(b.name, 120).trim(); if (!name) fail(400, 'Give the deal a name.'); const row = { name, contact: clean(b.contact, 160), value: amount(b.value || 0), stage: STAGES.includes(b.stage) ? b.stage : 'lead', country: /^[A-Z]{2}$/.test(b.country ?? '') ? b.country : '', note: clean(b.note, 2000), source: clean(b.source, 120).trim(), updated: now() }; const old = b.id && db.get('SELECT stage FROM deals WHERE id=?', +b.id); if (b.id && !old) fail(404, 'That deal is gone.'); const id = b.id ? (db.update('deals', +b.id, row), +b.id) : db.insert('deals', { ...row, created: now() }); if (old?.stage !== row.stage) db.insert('moves', { deal: id, stage: row.stage, at: now() }); emit('deals'); return { id }; },
     'POST /api/deals/:id': (id, b) => { if (STAGES.includes(b.stage) && db.get('SELECT stage FROM deals WHERE id=?', id)?.stage !== b.stage) { db.update('deals', id, { stage: b.stage, updated: now() }); db.insert('moves', { deal: id, stage: b.stage, at: now() }); } if (b.gone) { db.run('DELETE FROM moves WHERE deal=?', id); db.run('DELETE FROM deals WHERE id=?', id); } emit('deals'); },
     'POST /api/money': (_, b) => { if (!/^\d{4}-\d\d-\d\d$/.test(b.date ?? '')) fail(400, 'Choose a date.'); const label = clean(b.label, 120).trim(); if (!label) fail(400, 'Say what it was for.'); const a = amount(b.amount); if (!a) fail(400, 'Write the amount.'); db.insert('money', { date: b.date, kind: b.kind === 'in' ? 'in' : 'out', amount: a, label, category: clean(b.category, 60) }); emit('deals'); },
@@ -166,7 +167,7 @@ export function makeMore({ db, line, brain, emit, practice, ytKey, fetch: get = 
   };
   return {
     view, api, refresh,
-    async tick(d = new Date()) { const day = today(d), t = d.toTimeString().slice(0, 5); for (const w of db.all('SELECT * FROM workflows WHERE active=1')) if (t >= w.time && JSON.parse(w.days).includes(d.getDay()) && db.setting('wf' + w.id) !== day) { db.save('wf' + w.id, day); try { launch(w.id); } catch { /* the last run is still open */ } } if (!practice && ytKey() && t >= '08:00' && db.setting('ytDay') !== day) { db.save('ytDay', day); await refresh(); } },
+    async tick(d = new Date()) { const day = today(d), t = d.toTimeString().slice(0, 5); for (const w of db.all('SELECT * FROM workflows WHERE active=1')) if (t >= w.time && JSON.parse(w.days).includes(d.getDay()) && db.setting('wf' + w.id) !== day) { db.save('wf' + w.id, day); try { launch(w.id); } catch { /* the last run is still open */ } } if (!practice && (ytKey() || meta.on()) && t >= '08:00' && db.setting('ytDay') !== day) { db.save('ytDay', day); await refresh(); } },
     resume() { db.run("UPDATE runs SET state='stopped', error='The app was closed while this was running.', ended=? WHERE state='working'", now()); },
     close() { closed = true; },
   };

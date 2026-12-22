@@ -11,4 +11,4 @@ Their licences are in public/vendor/LICENSES.txt.
 
 The globe is drawn from Natural Earth data (public domain) through world-atlas (ISC).
 
-Installed with npm: @anthropic-ai/sdk (MIT).
+Installed with npm: @anthropic-ai/sdk, imapflow, mailparser (MIT) and nodemailer (MIT-0).

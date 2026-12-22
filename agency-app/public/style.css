@@ -100,3 +100,10 @@ main{padding-bottom:calc(61px + env(safe-area-inset-bottom))}#note{padding:9px 1
 @media(max-width:1000px){.split.foot{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:760px){.reel{grid-template-columns:1fr 1fr}#nav #findb{display:none}[data-menu] #nav #findb{display:inline-flex;flex-direction:row;justify-content:flex-start;width:100%;font-size:15px;padding:3px 12px 0;gap:10px}#find{margin-top:4vh}.steps{flex-direction:column;height:auto;align-items:stretch}.steps button{height:auto;min-height:0;width:calc(52% + var(--h)*.48);grid-template-columns:1fr auto}.steps button small{grid-column:1/-1}.steps .rate{display:none}.journey{flex-wrap:wrap}.journey>b{flex:1 1 60%}.path{order:3;flex-basis:100%}.k4{grid-auto-columns:78%}.row:has(.lim){flex-wrap:wrap}.lim{flex:1 1 100%!important;padding-left:48px}}
 @media(prefers-reduced-motion:reduce){#toast{transition:none}.think{animation:none}}
+
+.setup{display:grid;grid-template-columns:minmax(180px,1fr) 2fr auto;gap:24px;align-items:center}.setup p{margin:4px 0 0}.setsteps{list-style:none;padding:0;margin:0;display:grid;gap:12px}.setsteps li{display:flex;align-items:center;gap:16px}.setsteps li>div{flex:1}.setsteps p{margin:2px 0 0}.setsteps li[data-done=true]>div{opacity:.75}
+.test{padding:14px 0;border-top:1px solid var(--rule)}.test .bar{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) auto}
+.bye{display:grid;place-content:center;min-height:100vh;text-align:center}#out{margin-top:8px}#out[hidden]{display:none}
+body[data-role]:not([data-role=owner]) #menu :is([data-go=computer],[data-go=setup],[data-go=connections]),[data-role=editor] #menu :is([data-go=wizard],[data-go=funnel],[data-go=ads],[data-go=leads],[data-go=deals],[data-go=finances],[data-go=workflows],[data-go=usage],[data-go=settings],[data-go=skills]){display:none}
+@media(max-width:760px){.setup{grid-template-columns:minmax(0,1fr);gap:12px}.setsteps li{flex-wrap:wrap}}
+@media(max-width:760px){.top{flex-wrap:nowrap}.top>*{min-width:0}}

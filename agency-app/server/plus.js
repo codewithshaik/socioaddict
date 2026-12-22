@@ -14,13 +14,18 @@ CREATE TABLE IF NOT EXISTS todos (id INTEGER PRIMARY KEY, title TEXT NOT NULL, n
 CREATE TABLE IF NOT EXISTS skills (id INTEGER PRIMARY KEY, name TEXT NOT NULL, about TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, agents TEXT NOT NULL DEFAULT '[]', active INTEGER NOT NULL DEFAULT 0, used INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS talks (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, remote TEXT NOT NULL, account TEXT NOT NULL, platform TEXT NOT NULL, who TEXT NOT NULL, text TEXT NOT NULL, about TEXT NOT NULL DEFAULT '', url TEXT, at TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'new', label TEXT, draft TEXT, reply TEXT, deal INTEGER, UNIQUE(kind, remote));
 CREATE TABLE IF NOT EXISTS footage (id INTEGER PRIMARY KEY, file TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL, secs REAL, title TEXT NOT NULL, words TEXT NOT NULL DEFAULT '', about TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT 'you', key TEXT UNIQUE, created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS myagents (id TEXT PRIMARY KEY, data TEXT NOT NULL, created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS oldskills (id INTEGER PRIMARY KEY, skill INTEGER NOT NULL, name TEXT NOT NULL, text TEXT NOT NULL, at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tests (id INTEGER PRIMARY KEY, name TEXT NOT NULL, metric TEXT NOT NULL, items TEXT NOT NULL, learned INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS members (id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, salt TEXT NOT NULL, hash TEXT NOT NULL, created TEXT NOT NULL, seen TEXT);
+CREATE TABLE IF NOT EXISTS films (id INTEGER PRIMARY KEY, post INTEGER NOT NULL, code TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, error TEXT, created TEXT NOT NULL, ended TEXT);
 CREATE TABLE IF NOT EXISTS magnets (id INTEGER PRIMARY KEY, name TEXT NOT NULL, offer TEXT NOT NULL DEFAULT '', url TEXT NOT NULL, tag TEXT NOT NULL UNIQUE, state TEXT NOT NULL DEFAULT 'draft', created TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS moves (id INTEGER PRIMARY KEY, deal INTEGER NOT NULL, stage TEXT NOT NULL, at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ads (name TEXT NOT NULL, platform TEXT NOT NULL, date TEXT NOT NULL, spend REAL NOT NULL, shown INTEGER, clicks INTEGER, leads INTEGER, revenue REAL, PRIMARY KEY(name, platform, date));
 `;
 /** Columns added after the first version. An older data file gets them on the next start. */
 export function migrate(raw) {
-  for (const [t, c, d] of [['deals', 'source', "TEXT NOT NULL DEFAULT ''"], ['spend', 'model', "TEXT NOT NULL DEFAULT ''"], ['spend', 'tokens', 'INTEGER NOT NULL DEFAULT 0'], ['ideas', 'time', 'TEXT'], ['jobs', 'footage', 'INTEGER']])
+  for (const [t, c, d] of [['deals', 'source', "TEXT NOT NULL DEFAULT ''"], ['spend', 'model', "TEXT NOT NULL DEFAULT ''"], ['spend', 'tokens', 'INTEGER NOT NULL DEFAULT 0'], ['ideas', 'time', 'TEXT'], ['jobs', 'footage', 'INTEGER'], ['money', 'key', 'TEXT'], ['creators', 'platform', "TEXT NOT NULL DEFAULT 'youtube'"], ['videos', 'url', "TEXT NOT NULL DEFAULT ''"], ['talks', 'addr', 'TEXT'], ['talks', 'refs', "TEXT NOT NULL DEFAULT ''"], ['talks', 'sent', 'TEXT'], ['talks', 'note', 'TEXT']])
     if (!raw.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c)) raw.exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${d}`);
 }
 const fail = (status, m) => { const e = new Error(m); e.status = status; throw e; };
@@ -41,7 +46,7 @@ export function addresses(nets = networkInterfaces()) {
   return out;
 }
 
-export function makePlus({ db, line, z, emit, practice, dir, files, secrets, saveSecret, zernioOn }) {
+export function makePlus({ db, line, z, emit, practice, dir, files, secrets, saveSecret, zernioOn, mail, keepSkill }) {
   const drafting = new Set(); let pulling = false, awake = null, closed = false;
 
   /* ---- tasks ---- */
@@ -56,25 +61,29 @@ export function makePlus({ db, line, z, emit, practice, dir, files, secrets, sav
   const talk = id => db.get('SELECT * FROM talks WHERE id=?', id) ?? fail(404, 'That message is gone.');
   const put = r => { const old = db.get('SELECT * FROM talks WHERE kind=? AND remote=?', r.kind, r.remote); if (!old) return db.insert('talks', r); if (r.kind === 'message' && (old.text !== r.text || old.at !== r.at)) db.update('talks', old.id, { text: r.text, at: r.at, state: r.state, draft: null, label: null }); else if (r.kind === 'message' && r.state === 'answered' && old.state === 'new') db.update('talks', old.id, { state: 'answered' }); };
   async function pull() {
-    if (practice || pulling) return; if (!zernioOn()) fail(409, 'Connect Zernio in Connections first.'); pulling = true; const problems = [];
+    if (practice || pulling) return; if (!zernioOn() && !mail.on()) fail(409, 'Connect Zernio or your mailbox in Connections first.'); pulling = true; const problems = [];
     try {
+      if (mail.on()) try { await mail.pull(); } catch (e) { problems.push('Email: ' + e.message); }
+      if (zernioOn()) {
       try { for (const p of (await z.commented(new Date(Date.now() - 21 * 864e5).toISOString())).slice(0, 30)) for (const c of await z.comments(p.account, p.id)) if (!c.own) put({ kind: 'comment', remote: c.id, account: p.account, platform: p.platform, who: clean(c.who, 100), text: clean(c.text, 2000), about: clean(p.title, 160), url: c.url ?? p.url, at: c.at, state: c.answered ? 'answered' : 'new' }); } catch (e) { problems.push('Comments: ' + e.message); }
       try { for (const c of await z.conversations()) put({ kind: 'message', remote: c.id, account: c.account, platform: c.platform, who: clean(c.who, 100), text: clean(c.text, 2000), url: c.url, at: c.at, state: c.unread ? 'new' : 'answered' }); } catch (e) { problems.push('Messages: ' + e.message); }
+      }
       db.save('lastPull', { at: now(), problems }); return { problems };
     } finally { pulling = false; emit('talks'); }
   }
   async function draft(id) {
     const t = talk(id); if (drafting.has(id)) fail(409, 'A reply is already being written.'); drafting.add(id); emit('talks');
     try {
-      const v = await line.step(null, `reply-${id}-${Date.now()}`, 'community-manager', line.context('community-manager', t.text) + `\n\n<work>\n${t.kind === 'comment' ? `A public comment on ${t.platform}, under the post "${t.about}"` : `A direct message on ${t.platform}`}:\n${t.text}\n</work>\n\nSort it, then write a reply in the same language. Leave the reply empty for spam. Set label to "person" when the owner must answer it alone.\n\nReply with one JSON object in exactly this shape and nothing else.\n{"label":"question|praise|complaint|lead|spam|person","reply":"max 60 words"}`, { ok: v => typeof v.reply === 'string', web: 0 });
+      const v = await line.step(null, `reply-${id}-${Date.now()}`, 'community-manager', line.context('community-manager', t.text) + `\n\n<work>\n${t.kind === 'comment' ? `A public comment on ${t.platform}, under the post "${t.about}"` : t.kind === 'email' ? `An email with the subject "${t.about}"` : `A direct message on ${t.platform}`}:\n${t.text}\n</work>\n\nSort it, then write a reply in the same language. Leave the reply empty for spam. Set label to "person" when the owner must answer it alone.\n\nReply with one JSON object in exactly this shape and nothing else.\n{"label":"question|praise|complaint|lead|spam|person","reply":"max ${t.kind === 'email' ? 120 : 60} words"}`, { ok: v => typeof v.reply === 'string', web: 0 });
       if (!closed) db.update('talks', id, { draft: clean(v.reply, 1500), label: ['question', 'praise', 'complaint', 'lead', 'spam', 'person'].includes(v.label) ? v.label : 'person' });
     } finally { drafting.delete(id); if (!closed) emit('talks'); }
   }
   /** Sends the owner's own words to one person. The same words to the same person go out once. */
   async function send(id, text) {
-    const t = talk(id); text = clean(text, 1500).trim(); if (!text) fail(400, 'Write the reply first.'); if (practice) { db.update('talks', id, { state: 'answered', reply: text, draft: null }); emit('talks'); return { practice: true }; }
+    const t = talk(id); text = clean(text, t.kind === 'email' ? 6000 : 1500).trim(); if (!text) fail(400, 'Write the reply first.'); if (practice) { db.update('talks', id, { state: 'answered', reply: text, draft: null, sent: now() }); emit('talks'); return { practice: true }; }
+    if (t.kind === 'email') { await mail.send(t, text); db.update('talks', id, { state: 'answered', reply: text, draft: null, note: null, sent: now() }); emit('talks'); return; }
     const key = 'agency-' + createHash('sha256').update(`${t.kind}:${t.remote}:${t.at}:${text}`).digest('hex').slice(0, 40);
-    await (t.kind === 'comment' ? z.replyComment(t.remote, text, key) : z.sendMessage(t.remote, text, key)); db.update('talks', id, { state: 'answered', reply: text, draft: null }); emit('talks');
+    await (t.kind === 'comment' ? z.replyComment(t.remote, text, key) : z.sendMessage(t.remote, text, key)); db.update('talks', id, { state: 'answered', reply: text, draft: null, sent: now() }); emit('talks');
   }
 
   /* ---- backups: one safe copy of the data each day, without the keys ---- */
@@ -99,13 +108,13 @@ export function makePlus({ db, line, z, emit, practice, dir, files, secrets, sav
     'POST /api/todos': (_, b) => { const title = clean(b.title, 200).trim(); if (!title) fail(400, 'Write the task first.'); if (b.agent && (!BY[b.agent] || CODE_ONLY.has(b.agent))) fail(400, 'Choose an agent from the list.'); const row = { title, note: clean(b.note, 2000), agent: b.agent || '', due: DAY.test(b.due ?? '') ? b.due : null, high: b.high ? 1 : 0, updated: now() }; const id = +b.id ? (todo(+b.id), db.update('todos', +b.id, row), +b.id) : db.insert('todos', { ...row, created: now() }); emit('todos'); return { id }; },
     'POST /api/todos/:id': (id, b) => { const t = todo(id); if (b.gone) db.run('DELETE FROM todos WHERE id=?', id); else if (['todo', 'check', 'done'].includes(b.state)) { if (t.state === 'doing') fail(409, 'The agent is still working on it.'); db.update('todos', id, { state: b.state, updated: now() }); } emit('todos'); },
     'POST /api/todos/:id/run': runTodo,
-    'POST /api/skills': (_, b) => { const r = b.file ? readSkill(clean(b.file, 60000)) : b, text = clean(r.text, 20000).trim(), name = clean(r.name || b.name, 80).trim(); if (!name || !text) fail(400, 'A skill needs a name and its instructions.'); const row = { name, about: clean(r.about, 400), text }; if (Array.isArray(b.agents)) row.agents = JSON.stringify(b.agents.filter(a => BY[a] && !CODE_ONLY.has(a))); if (+b.id) { db.update('skills', +b.id, row); emit('settings'); return { id: +b.id }; } const id = db.insert('skills', { ...row, active: b.file ? 0 : 1, created: now() }); emit('settings'); return { id }; },
-    'POST /api/skills/:id': (id, b) => { if (b.gone) db.run('DELETE FROM skills WHERE id=?', id); else if (typeof b.active === 'boolean') db.update('skills', id, { active: b.active ? 1 : 0 }); emit('settings'); },
+    'POST /api/skills': (_, b) => { const r = b.file ? readSkill(clean(b.file, 60000)) : b, text = clean(r.text, 20000).trim(), name = clean(r.name || b.name, 80).trim(); if (!name || !text) fail(400, 'A skill needs a name and its instructions.'); const row = { name, about: clean(r.about, 400), text }; if (Array.isArray(b.agents)) row.agents = JSON.stringify(b.agents.filter(a => BY[a] && !CODE_ONLY.has(a))); if (+b.id) { keepSkill(+b.id)(text, name); db.update('skills', +b.id, row); emit('settings'); return { id: +b.id }; } const id = db.insert('skills', { ...row, active: b.file ? 0 : 1, created: now() }); emit('settings'); return { id }; },
+    'POST /api/skills/:id': (id, b) => { if (b.gone) { db.run('DELETE FROM oldskills WHERE skill=?', id); db.run('DELETE FROM skills WHERE id=?', id); } else if (typeof b.active === 'boolean') db.update('skills', id, { active: b.active ? 1 : 0 }); emit('settings'); },
     'GET /api/talks': () => ({ talks: db.all('SELECT * FROM talks ORDER BY at DESC LIMIT 300').map(t => ({ ...t, drafting: drafting.has(t.id) })), last: db.setting('lastPull', null), pulling }),
     'GET /api/talks/:id': async id => { const t = talk(id); return { messages: t.kind === 'message' && !practice ? await z.messages(t.remote) : [] }; },
     'POST /api/talks/pull': () => pull(), 'POST /api/talks/:id/draft': draft, 'POST /api/talks/:id/send': (id, b) => send(id, b.text),
     'POST /api/talks/:id/done': id => { talk(id); db.update('talks', id, { state: 'done' }); emit('talks'); },
-    'POST /api/talks/:id/lead': id => { const t = talk(id); if (t.deal) return { deal: t.deal }; const deal = db.insert('deals', { name: t.who || 'New lead', contact: `${PLATFORMS[t.platform]?.name ?? t.platform}: ${t.who}`, stage: 'lead', note: t.text, source: PLATFORMS[t.platform]?.name ?? t.platform, created: now(), updated: now() }); db.insert('moves', { deal, stage: 'lead', at: now() }); db.update('talks', id, { deal }); emit('deals'); emit('talks'); return { deal }; },
+    'POST /api/talks/:id/lead': id => { const t = talk(id); if (t.deal) return { deal: t.deal }; const deal = db.insert('deals', { name: t.who || 'New lead', contact: t.addr || `${PLATFORMS[t.platform]?.name ?? t.platform}: ${t.who}`, stage: 'lead', note: t.text, source: PLATFORMS[t.platform]?.name ?? 'Email', created: now(), updated: now() }); db.insert('moves', { deal, stage: 'lead', at: now() }); db.update('talks', id, { deal }); emit('deals'); emit('talks'); return { deal }; },
     'POST /api/magnets': (_, b) => { const name = clean(b.name, 120).trim(), url = clean(b.url, 600).trim(); if (!name) fail(400, 'Give it a name.'); if (!isUrl(url)) fail(400, 'Write the full page address, starting with https://'); const row = { name, url, offer: clean(b.offer, 400), state: ['draft', 'live', 'paused'].includes(b.state) ? b.state : 'draft' }; if (+b.id) db.update('magnets', +b.id, row); else { let tag = name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'page'; while (db.get('SELECT 1 x FROM magnets WHERE tag=?', tag)) tag = tag.replace(/(-(\d+))?$/, (_m, _a, n) => '-' + (+(n ?? 1) + 1)); db.insert('magnets', { ...row, tag, created: now() }); } emit('deals'); },
     'POST /api/magnets/:id/delete': id => { db.run('DELETE FROM magnets WHERE id=?', id); emit('deals'); },
     'POST /api/ads': (_, b) => { const l = (Array.isArray(b.rows) ? b.rows : [b]).slice(0, 5000).map(r => { const name = clean(r.name, 160).trim(); if (!name || !DAY.test(r.date ?? '')) fail(400, 'Every line needs a campaign and a date.'); return [name, clean(r.platform, 40) || 'Other', r.date, sum(r.spend || 0), count(r.shown), count(r.clicks), count(r.leads), r.revenue === '' || r.revenue == null ? null : sum(r.revenue)]; }); db.raw.exec('BEGIN'); try { for (const r of l) db.run('INSERT OR REPLACE INTO ads VALUES (?,?,?,?,?,?,?,?)', ...r); db.raw.exec('COMMIT'); } catch (e) { db.raw.exec('ROLLBACK'); throw e; } emit('deals'); return { added: l.length }; },
@@ -125,8 +134,8 @@ export function makePlus({ db, line, z, emit, practice, dir, files, secrets, sav
     api, pull, phone, usage, backup,
     setPhone(p) { if (!p) return saveSecret('phone', null); if (String(p).length < 10) fail(400, 'Use a password of 10 characters or more.'); const salt = randomBytes(16).toString('hex'); saveSecret('phone', { salt, hash: scryptSync(String(p), salt, 32).toString('hex') }); },
     view: () => ({ todos: db.all("SELECT * FROM todos ORDER BY high DESC, due IS NULL, due, id DESC LIMIT 300"), skills: db.all('SELECT * FROM skills ORDER BY id DESC').map(s => ({ ...s, agents: JSON.parse(s.agents), active: !!s.active })), magnets: db.all('SELECT * FROM magnets ORDER BY id DESC'), moves: db.all('SELECT * FROM moves ORDER BY id'), ads: db.all('SELECT * FROM ads ORDER BY date DESC LIMIT 3000'), talksNew: db.get("SELECT COUNT(*) n FROM talks WHERE state='new'").n }),
-    async tick(d = new Date()) { if (db.setting('backupDay') !== today(d)) { db.save('backupDay', today(d)); backup(); } if (!practice && zernioOn() && Date.now() - Date.parse(db.setting('lastPull', { at: 0 }).at || 0) > 15 * 6e4) await pull().catch(() => {}); },
-    resume() { db.run("UPDATE todos SET state='todo' WHERE state='doing'"); if (db.setting('awake')) keepAwake(true); },
+    async tick(d = new Date()) { if (db.setting('backupDay') !== today(d)) { db.save('backupDay', today(d)); backup(); } if (!practice && (zernioOn() || mail.on()) && Date.now() - Date.parse(db.setting('lastPull', { at: 0 }).at || 0) > 15 * 6e4) await pull().catch(() => {}); },
+    resume() { db.run("UPDATE todos SET state='todo' WHERE state='doing'"); db.run("UPDATE talks SET state='new', note='The app closed while this was being sent. Look in your Sent folder before you send it again.' WHERE state='sending'"); if (db.setting('awake')) keepAwake(true); },
     close() { closed = true; awake?.kill(); },
   };
 }

@@ -6,7 +6,7 @@ import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 /* Rooms sit on a 3 by 3 grid. Work snakes through them, so every handoff is next door. */
 export const ROOMS=[['Command',0,0,'#4a5568'],['Research',1,0,'#e5383b'],['Strategy',2,0,'#2f9e56'],['Creative',2,1,'#2273f0'],['Video',1,1,'#f5831f'],['Quality',0,1,'#8e44c8'],['You',0,2,'#ffd21f'],['Publishing',1,2,'#e0478c'],['Growth',2,2,'#0f9f93']].map(([id,x,y,c],n)=>({id,n,x:(x-1)*9,z:(y-1)*9,c}));
 const R=Object.fromEntries(ROOMS.map(r=>[r.id,r])),SIZE=8.7;
-const SEATS={1:[[0,-1.5]],2:[[-1.95,-1.5],[1.95,-1.5]],3:[[-2.75,-1.7],[0,-1.7],[2.75,-1.7]]};
+const SEATS={1:[[0,-1.5]],2:[[-1.95,-1.5],[1.95,-1.5]],3:[[-2.75,-1.7],[0,-1.7],[2.75,-1.7]],4:[[-2.75,-2.3],[0,-2.3],[2.75,-2.3],[-1.4,.35]],5:[[-2.75,-2.3],[0,-2.3],[2.75,-2.3],[-1.4,.35],[1.4,.35]]};
 const SKIN=['#f0c39c','#8d5a3b','#c98d62','#5f3a28','#e2ab7f'],HAIR=['#22191a','#4a2f1f','#0f0f14','#7a4a24','#2d2a3a'];
 
 export function create(el,{agents,pick,moved}){

@@ -2,6 +2,7 @@ import { $, S, esc, agent, status, STATE, PN, draw, when, usd, still, call, toas
 import { create } from './vendor/office.js';
 export const DEPT = { Command: 'Runs the day', Research: 'Finds what people care about', Strategy: 'Picks what to make', Creative: 'Writes and designs', Video: 'Builds the short video', Quality: 'Checks facts and rules', You: 'Your desk', Publishing: 'Posts what you approved', Growth: 'Learns from results' };
 const ORDER = ['Research', 'Strategy', 'Creative', 'Video', 'Quality', 'You'];
+let crew = ''; const names = () => S.data.agents.map(a => a.id + a.team + a.name + a.job).join();
 let world = null, tags = {}, follow = true, lastStage = null;
 export const ready = () => !!world;
 export const focus = () => world?.focus() ?? { t: 'all' };
@@ -10,11 +11,12 @@ export function start() {
   catch (e) { console.error(e); $('#scene').insertAdjacentHTML('beforeend', '<p class="no3d">3D does not work in this browser. Everything else does.</p>'); return; }
   for (const r of world.rooms) { const b = Object.assign(document.createElement('button'), { className: 'sign' }); b.dataset.do = 'room'; b.dataset.id = r.id; b.style.setProperty('--c', r.c); b.innerHTML = `<b>${r.id}</b><span></span>`; $('#tags').append(b); world.label('r' + r.id, b, () => world.room(r.id), () => world.focus().t === 'all'); tags['r' + r.id] = b; }
   for (const a of S.data.agents) { const b = Object.assign(document.createElement('button'), { className: 'who' }); b.dataset.do = 'agent'; b.dataset.id = a.id; b.innerHTML = `<b>${esc(a.name)}</b><span></span>`; $('#tags').append(b); world.label(a.id, b, () => world.head(a.id), () => { const f = world.focus(); return f.t === 'room' && f.id === a.team; }); tags[a.id] = b; }
-  world.theme(true); document.fonts.load('800 40px Overpass').then(() => { world.redraw(); paint(); });
+  crew = names(); world.theme(true); document.fonts.load('800 40px Overpass').then(() => { world.redraw(); paint(); });
   const f = location.hash.split('/'); go(f[1] === 'agent' && agent(f[2]) ? { t: 'agent', id: f[2] } : f[1] === 'room' && DEPT[f[2]] ? { t: 'room', id: f[2] } : { t: 'all' }, true);
 }
 export const visible = v => world?.run(v);
 export function go(f, first) {
+  if (f.t === 'agent' && !agent(f.id) || f.t === 'room' && !DEPT[f.id]) f = { t: 'all' }; if (!first && world && crew !== names()) return location.reload();
   if (!world) return panel(f); const phone = innerWidth < 760; $('#panel').hidden = f.t === 'all';
   world.pads(f.t === 'all' ? { r: 0, b: phone ? 150 : 135, t: 0 } : phone ? { r: 0, b: Math.round(innerHeight * .46), t: 0 } : { r: 430, b: 0, t: 0 }); world.go(f);
   if (!first) history.replaceState(null, '', f.t === 'all' ? '#office' : `#office/${f.t}/${f.id}`); $('#back').hidden = f.t === 'all'; $('#dock').hidden = f.t !== 'all'; paint(true);
@@ -22,7 +24,7 @@ export function go(f, first) {
 /** People carry the finished work to the next department. */
 export function stage(s, job) {
   if (!world || s === lastStage) return; const i = ORDER.indexOf(s), from = lastStage; lastStage = s; if (i < 0) return;
-  const team = t => S.data.agents.filter(a => a.team === t).map(a => a.id), a = s === 'Research' ? ['orchestrator'] : s === 'Creative' && from === 'Quality' ? ['fact-checker'] : team(ORDER[i - 1]), b = s === 'You' ? ['owner'] : team(s);
+  const team = t => S.data.agents.filter(a => a.team === t && !a.own).map(a => a.id), a = s === 'Research' ? ['orchestrator'] : s === 'Creative' && from === 'Quality' ? ['fact-checker'] : team(ORDER[i - 1]), b = s === 'You' ? ['owner'] : team(s);
   Array.from({ length: Math.max(a.length, b.length) }, (_, n) => [a[n % a.length], b[n % b.length]]).filter((x, n, l) => l.findIndex(y => y[0] === x[0]) === n).forEach(([x, y]) => world.deliver(x, y));
   if (follow && job && focus().t !== 'agent') setTimeout(() => follow && (focus().t === 'room') && go({ t: 'room', id: s }), 1600);
 }
@@ -59,6 +61,7 @@ function panel(f, force) {
   el.hidden = false; draw(el, h, force);
 }
 export function paint(force) {
+  if (world && crew !== names()) return location.reload(); // a new desk needs the room built again
   draw($('#dock'), dock()); panel(focus(), force); if (!world) return;
   for (const r of world.rooms) { const l = S.data.agents.filter(a => a.team === r.id).map(a => status(a.id).s), n = deskPosts().length, s = r.id === 'You' ? n ? 'you' : 'idle' : ['working', 'you', 'failed'].find(x => l.includes(x)) ?? (l.every(x => x === 'done') ? 'done' : 'idle'), t = tags['r' + r.id]; t.dataset.s = s; t.lastChild.textContent = r.id === 'You' ? n ? `${n} to look at` : 'Nothing waiting' : s === 'idle' ? 'Ready' : STATE[s]; }
   for (const a of S.data.agents) { const s = status(a.id); world.set(a.id, s.s, s.text); tags[a.id].dataset.s = s.s; tags[a.id].lastChild.textContent = STATE[s.s]; }
