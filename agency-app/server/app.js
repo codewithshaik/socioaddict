@@ -16,6 +16,8 @@ import { dailyCheck, ranked, lessonsText } from './monitor.js';
 import { blockers, clean, digest } from './gate.js';
 import { makeMore } from './more.js';
 import { seedFlows, seedPractice } from './seed.js';
+import { makeClipper } from './clipper.js';
+import { makeFootage } from './footage.js';
 import { addresses, makePlus } from './plus.js';
 
 const PUBLIC = new URL('../public/', import.meta.url).pathname;
@@ -24,7 +26,7 @@ const MEDIA = { 'image/png': ['png', [0x89, 0x50, 0x4e, 0x47]], 'image/jpeg': ['
 const CSP = "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const DAY = /^\d{4}-\d\d-\d\d$/, TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-export function createApp({ dir, practice = false, password = '', hosts = [], brain, zernioFetch, ytFetch, speed = 1, timers = true, phonePort = 0, near = addresses }) {
+export function createApp({ dir, practice = false, password = '', hosts = [], brain, zernioFetch, ytFetch, speed = 1, timers = true, phonePort = 0, near = addresses, clipFetch }) {
   const files = join(dir, practice ? 'practice-files' : 'files'); mkdirSync(files, { recursive: true, mode: 0o700 });
   const db = openDb(join(dir, practice ? 'practice.db' : 'agency.db')), secretFile = join(dir, 'keys.json');
   const secrets = () => { try { return JSON.parse(readFileSync(secretFile, 'utf8')); } catch { return {}; } };
@@ -52,6 +54,8 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
 
   const postView = r => { const p = { ...JSON.parse(r.data), practice: !!r.practice }; return { ...p, id: r.id, job: r.job, title: r.title, state: r.state, created: r.created, planned: r.planned, blockers: blockers(p, { approval: false }), approved: !!p.approval && p.approval.digest === digest(p), scenes: p.video ? versionScenes(p.video) : [], targets: targets(db, p), sends: db.all('SELECT account,platform,state,url,error,updated FROM sends WHERE post=?', r.id) }; };
   const stepView = s => ({ id: s.id, job: s.job, key: s.key, agent: s.agent, state: s.state, error: s.error, trail: JSON.parse(s.trail), out: s.out ? JSON.parse(s.out) : null, usd: s.usd, tokens: s.tokens, started: s.started, ended: s.ended, task: s.job ? null : s.task });
+  const footage = makeFootage({ db, line, emit, files, receive: req => receive(req), getPost: id => { const r = postRow(id); editable(r); return JSON.parse(r.data); }, savePost: (id, p) => pub.put(id, p, { state: 'desk' }) });
+  const clipper = makeClipper({ db, secrets, saveSecret, emit, files, practice, fetch: clipFetch, add: footage.add });
   const postRow = id => db.get('SELECT * FROM posts WHERE id=?', id) ?? fail(404, 'That post is gone.');
   const fail = (status, message) => { const e = new Error(message); e.status = status; throw e; };
   const editable = r => { if (r.state === 'checking') fail(409, 'The agents are checking this post. Wait for them to finish.'); if (['sent', 'published'].includes(r.state) || db.get('SELECT 1 x FROM sends WHERE post=? AND remote IS NOT NULL', r.id)) fail(409, 'This post was already sent, so it cannot be changed here.'); };
@@ -70,15 +74,17 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
       work: db.all("SELECT agent, COUNT(*) runs, SUM(state='done') done, SUM(state='failed') failed, SUM(usd) usd, MAX(ended) last FROM steps GROUP BY agent"),
       accounts: db.all("SELECT * FROM accounts WHERE state!='gone' ORDER BY platform,name"), lastCheck: db.setting('lastCheck', null), checking,
       settings: { platforms: db.setting('platforms', ['instagram', 'youtube', 'facebook']), model: db.setting('model', 'claude-opus-5-6'), cap: db.setting('cap', 3), auto: db.setting('auto', { on: false, time: '09:00' }), slots: slots(), currency: db.setting('currency', 'USD'), spent: claude.spent(), models: MODELS },
-      keys: { claude: practice || !!(s.claude || process.env.ANTHROPIC_API_KEY), zernio: !practice && !!s.zernio, youtube: !practice && !!s.youtube },
+      keys: { claude: practice || !!(s.claude || process.env.ANTHROPIC_API_KEY), zernio: !practice && !!s.zernio, youtube: !practice && !!s.youtube, clipper: clipper.on() },
       ...more.view(), ...plus.view(),
     };
   }
 
   const hasKey = () => practice || brain || secrets().claude || process.env.ANTHROPIC_API_KEY, needKey = () => { if (!hasKey()) fail(409, 'Add your Claude key in Connections, then the agents can start.'); };
   const api = {
-    ...more.api, ...plus.api,
+    ...more.api, ...plus.api, ...footage.api, ...clipper.api,
+    'POST /api/clipper/connect': () => clipper.connect(`${hosts[0] ? 'https://' + hosts[0] : `http://127.0.0.1:${server.address().port}`}/clipper/back`),
     ...Object.fromEntries(['POST /api/todos/:id/run', 'POST /api/talks/:id/draft', 'POST /api/ask'].map(k => [k, (...a) => { needKey(); return plus.api[k](...a); }])),
+    ...Object.fromEntries(['POST /api/footage/:id/post', 'POST /api/footage/:id/look'].map(k => [k, (...a) => { needKey(); return footage.api[k](...a); }])),
     'POST /api/phone': async (_, b) => { if (password) fail(409, 'This server already has a password.'); plus.setPhone(b.on === false ? null : b.password); if (b.on === false) dropPhones(); await openPhone(); emit('computer'); return { places: places() }; },
     'GET /api/phone': () => ({ on: plus.phone.on(), places: places() }),
     'POST /api/posts/:id/notes': (id, b) => { const r = postRow(id), p = JSON.parse(r.data); p.notes = (p.notes ?? []).slice(-60); if (b.text) { const t = clean(b.text, 1000).trim(); if (t) p.notes.push({ id: randomUUID().slice(0, 8), text: t, at: now(), done: false }); } if (b.toggle) p.notes = p.notes.map(n => n.id === b.toggle ? { ...n, done: !n.done } : n); if (b.remove) p.notes = p.notes.filter(n => n.id !== b.remove); if (b.raw !== undefined) { const u = clean(b.raw, 600).trim(); if (u && !/^https:\/\/[^\s"'<>]+$/.test(u)) fail(400, 'Write the full address, starting with https://'); p.raw = u; } db.update('posts', id, { data: JSON.stringify(p) }); emit('post', { id }); },
@@ -129,7 +135,7 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
     'POST /api/check': async () => (await check()) ?? {},
     'POST /api/report': async () => { if (!lessonsText(db)) fail(409, 'There are no real results to report on yet.'); return { step: line.solo('analytics-reporter', 'Read the lessons and results above. Say what worked, what did not and what to make next.') }; },
   };
-  const routes = Object.entries(api).map(([k, fn]) => { const [m, p] = k.split(' '); return { m, re: new RegExp('^' + p.replace(':id', '([\\w-]+)') + '$'), fn, num: /jobs|posts|ideas|steps|projects|memory|workflows|deals|money|todos|skills|talks|magnets/.test(p) }; });
+  const routes = Object.entries(api).map(([k, fn]) => { const [m, p] = k.split(' '); return { m, re: new RegExp('^' + p.replace(':id', '([\\w-]+)') + '$'), fn, num: /jobs|posts|ideas|steps|projects|memory|workflows|deals|money|todos|skills|talks|magnets|footage/.test(p) }; });
 
   /* ---- sign-in, only used when a password is set for a server that others can reach ---- */
   const salt = db.setting('salt') ?? (() => { const v = randomBytes(32).toString('hex'); db.save('salt', v); return v; })();
@@ -140,16 +146,20 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
   let tries = [];
 
   const json = (res, status, v) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(v ?? { ok: true })); };
-  async function body(req) { if (!/^application\/json/.test(req.headers['content-type'] ?? '')) fail(415, 'Send JSON.'); let s = '', n = 0; for await (const c of req) { n += c.length; if (n > 2e5) fail(413, 'That is too long.'); s += c.toString('utf8'); } try { const v = JSON.parse(s || '{}'); if (v && typeof v === 'object') return v; } catch { /* below */ } return fail(400, 'That could not be read.'); }
+  async function body(req, max = 2e5) { if (!/^application\/json/.test(req.headers['content-type'] ?? '')) fail(415, 'Send JSON.'); let s = '', n = 0; for await (const c of req) { n += c.length; if (n > max) fail(413, 'That is too long.'); s += c.toString('utf8'); } try { const v = JSON.parse(s || '{}'); if (v && typeof v === 'object') return v; } catch { /* below */ } return fail(400, 'That could not be read.'); }
 
-  async function upload(req, res, id) {
-    const r = postRow(id); editable(r); const type = (req.headers['content-type'] ?? '').split(';')[0], kind = MEDIA[type]; if (!kind) fail(415, 'Add a PNG, JPG, MP4, MOV or WebM file.');
+  /** Takes a file from the browser and keeps it only when it really is the kind it says. */
+  async function receive(req) {
+    const type = (req.headers['content-type'] ?? '').split(';')[0], kind = MEDIA[type]; if (!kind) fail(415, 'Add a PNG, JPG, MP4, MOV or WebM file.');
     const max = type.startsWith('image/') ? 20e6 : 1e9, name = `${randomUUID()}.${kind[0]}`, path = join(files, name); let size = 0, head = Buffer.alloc(0);
     try {
       await pipe(req, new Transform({ transform(c, _e, cb) { size += c.length; if (head.length < 12) head = Buffer.concat([head, c]).subarray(0, 12); cb(size > max ? Object.assign(new Error('That file is too big.'), { status: 413 }) : null, c); } }), createWriteStream(path, { mode: 0o600 }));
       const good = kind[1] ? kind[1].every((x, i) => head[i] === x) : head.subarray(4, 8).toString('latin1') === 'ftyp'; if (!good) fail(415, 'That file is damaged or is a different kind than its name says.');
     } catch (e) { try { unlinkSync(path); } catch { /* not written */ } throw e; }
-    const fresh = postRow(id); editable(fresh); const p = JSON.parse(fresh.data), own = req.headers['x-made-by-app'] !== '1', shown = decodeURIComponent(req.headers['x-name'] ?? '').replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 80) || name;
+    return { name, type, size };
+  }
+  async function upload(req, res, id) {
+    editable(postRow(id)); const { name, type, size } = await receive(req), fresh = postRow(id); editable(fresh); const p = JSON.parse(fresh.data), own = req.headers['x-made-by-app'] !== '1', shown = decodeURIComponent(req.headers['x-name'] ?? '').replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 80) || name;
     const label = clean(decodeURIComponent(req.headers['x-label'] ?? ''), 20);
     const slot = req.headers['x-slot']; if (own && slot) { if (!/^(H[1-5]|B[1-4]|C)$/.test(slot) || !type.startsWith('video/')) fail(400, 'Add a video for this part.'); p.clips = { ...p.clips, [slot]: { file: name, name: shown, type, size } }; p.media = p.media.filter(m => m.own || !m.type.startsWith('video/')); p.rights = false; p.approval = null; pub.put(id, p, { state: 'desk' }); return json(res, 200, { file: name }); }
     p.media = p.media.filter(m => own || m.own || m.label !== label); p.media.forEach(m => m.use = false); p.media.push({ file: name, name: shown, type, size, own, label, use: true, at: now() }); if (own) p.rights = false; p.approval = null;
@@ -173,10 +183,12 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
       if (!['GET', 'HEAD'].includes(req.method)) { let o; try { o = new URL(req.headers.origin).host.toLowerCase(); } catch { /* none */ } if (o !== host) fail(403, 'This request did not come from the app.'); }
       if (path === '/api/login' && req.method === 'POST') { const b = await body(req); tries = tries.filter(t => t > Date.now() - 15 * 6e4); if (tries.length >= 10) fail(429, 'Too many tries. Wait 15 minutes.'); if (viaPhone ? !plus.phone.check(b.password ?? '') : !password || !same(String(b.password ?? ''), password)) { tries.push(Date.now()); fail(401, 'That password is not right.'); } const exp = Date.now() + 30 * 864e5; if (viaPhone) { res.setHeader('set-cookie', `agencyphone=${phoneToken(exp)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000`); return json(res, 200); } res.setHeader('set-cookie', `agency=${token(exp)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000${hosts.length ? '; Secure' : ''}`); return json(res, 200); }
       if (path.startsWith('/api/') || path.startsWith('/files/')) if (!signedIn(req)) fail(401, 'Sign in first.');
-      if (viaPhone && req.method === 'POST' && ['/api/keys', '/api/phone'].includes(path)) fail(403, 'Change this on the computer itself.');
+      if (viaPhone && req.method === 'POST' && ['/api/keys', '/api/phone', '/api/clipper/connect'].includes(path)) fail(403, 'Change this on the computer itself.');
       if (path === '/api/events') { res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' }); res.write(': open\n\n'); listeners.add(res); const beat = setInterval(() => res.write(': beat\n\n'), 25e3); req.on('close', () => { clearInterval(beat); listeners.delete(res); }); return; }
       const up = /^\/api\/posts\/(\d+)\/file$/.exec(path); if (up && req.method === 'POST') return await upload(req, res, +up[1]);
-      for (const r of routes) { const m = r.m === req.method && r.re.exec(path); if (m) return json(res, 200, await r.fn(r.num && m[1] ? +m[1] : m[1], req.method === 'POST' ? await body(req) : null)); }
+      if (path === '/api/footage/file' && req.method === 'POST') return json(res, 200, await footage.upload(req));
+      if (path === '/clipper/back' && !viaPhone) { let why = ''; try { await clipper.back(url.searchParams); } catch (e) { why = e.message; db.save('clipperError', why); } emit('settings'); res.writeHead(303, { location: why ? '/#connections' : '/#footage' }); return res.end(); }
+      for (const r of routes) { const m = r.m === req.method && r.re.exec(path); if (m) return json(res, 200, await r.fn(r.num && m[1] ? +m[1] : m[1], req.method === 'POST' ? await body(req, /\/look$|^\/api\/brain\/file$/.test(path) ? 3e7 : 2e5) : null)); }
       if (path.startsWith('/api/')) fail(404, 'Not found.');
       if (!['GET', 'HEAD'].includes(req.method)) fail(405, 'Not allowed.');
       if (path.startsWith('/files/')) { const f = path.slice(7); if (!/^[\w-]{36}\.(png|jpg|mp4|mov|webm)$/.test(f) || !existsSync(join(files, f))) fail(404, 'Not found.'); return serve(req, res, join(files, f), Object.entries(MEDIA).find(([, v]) => f.endsWith('.' + v[0]))[0], 'private, max-age=31536000, immutable'); }
@@ -195,6 +207,6 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
     const want = plus.phone.on() && !password ? near().map(a => a.ip) : []; for (const [s, ip] of phones) if (!want.includes(ip)) { s.close(); s.closeAllConnections(); phones.delete(s); }
     for (const ip of want) if (![...phones.values()].includes(ip)) { const s = http.createServer(handler); phones.set(s, ip); await new Promise(ok => { s.once('error', e => { phones.delete(s); console.error('Phone access:', e.message); ok(); }); s.listen(phoneAt(), ip, ok); }); }
   }
-  const timer = timers ? setInterval(() => { tick().catch(e => console.error('Timer:', e.message)); openPhone(); }, 30e3) : null;
-  return { server, db, line, pub, tick, check, state, more, openPhone, resume: () => { plus.resume(); more.resume(); line.resume(); openPhone(); }, async close() { clearInterval(timer); dropPhones(); plus.close(); more.close(); line.close(); for (const r of listeners) r.end(); await new Promise(r => { server.close(r); server.closeAllConnections(); }); await new Promise(r => setTimeout(r, 30)); db.close(); } };
+  const timer = timers ? setInterval(() => { tick().catch(e => console.error('Timer:', e.message)); openPhone(); clipper.follow(); }, 15e3) : null;
+  return { server, db, line, pub, tick, check, state, more, openPhone, clipper, resume: () => { plus.resume(); clipper.resume(); more.resume(); line.resume(); openPhone(); }, async close() { clearInterval(timer); dropPhones(); clipper.close(); plus.close(); more.close(); line.close(); for (const r of listeners) r.end(); await new Promise(r => { server.close(r); server.closeAllConnections(); }); await new Promise(r => setTimeout(r, 30)); db.close(); } };
 }

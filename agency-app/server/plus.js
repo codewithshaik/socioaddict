@@ -13,13 +13,14 @@ export const PLUS_TABLES = `
 CREATE TABLE IF NOT EXISTS todos (id INTEGER PRIMARY KEY, title TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', agent TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'todo', due TEXT, high INTEGER NOT NULL DEFAULT 0, step INTEGER, created TEXT NOT NULL, updated TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS skills (id INTEGER PRIMARY KEY, name TEXT NOT NULL, about TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, agents TEXT NOT NULL DEFAULT '[]', active INTEGER NOT NULL DEFAULT 0, used INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS talks (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, remote TEXT NOT NULL, account TEXT NOT NULL, platform TEXT NOT NULL, who TEXT NOT NULL, text TEXT NOT NULL, about TEXT NOT NULL DEFAULT '', url TEXT, at TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'new', label TEXT, draft TEXT, reply TEXT, deal INTEGER, UNIQUE(kind, remote));
+CREATE TABLE IF NOT EXISTS footage (id INTEGER PRIMARY KEY, file TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL, secs REAL, title TEXT NOT NULL, words TEXT NOT NULL DEFAULT '', about TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT 'you', key TEXT UNIQUE, created TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS magnets (id INTEGER PRIMARY KEY, name TEXT NOT NULL, offer TEXT NOT NULL DEFAULT '', url TEXT NOT NULL, tag TEXT NOT NULL UNIQUE, state TEXT NOT NULL DEFAULT 'draft', created TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS moves (id INTEGER PRIMARY KEY, deal INTEGER NOT NULL, stage TEXT NOT NULL, at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ads (name TEXT NOT NULL, platform TEXT NOT NULL, date TEXT NOT NULL, spend REAL NOT NULL, shown INTEGER, clicks INTEGER, leads INTEGER, revenue REAL, PRIMARY KEY(name, platform, date));
 `;
 /** Columns added after the first version. An older data file gets them on the next start. */
 export function migrate(raw) {
-  for (const [t, c, d] of [['deals', 'source', "TEXT NOT NULL DEFAULT ''"], ['spend', 'model', "TEXT NOT NULL DEFAULT ''"], ['spend', 'tokens', 'INTEGER NOT NULL DEFAULT 0'], ['ideas', 'time', 'TEXT']])
+  for (const [t, c, d] of [['deals', 'source', "TEXT NOT NULL DEFAULT ''"], ['spend', 'model', "TEXT NOT NULL DEFAULT ''"], ['spend', 'tokens', 'INTEGER NOT NULL DEFAULT 0'], ['ideas', 'time', 'TEXT'], ['jobs', 'footage', 'INTEGER']])
     if (!raw.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c)) raw.exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${d}`);
 }
 const fail = (status, m) => { const e = new Error(m); e.status = status; throw e; };

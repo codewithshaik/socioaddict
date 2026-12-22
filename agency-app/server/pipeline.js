@@ -30,7 +30,7 @@ export function cleanScript(s) {
 const cleanClaims = c => list(c).slice(0, 25).map(x => { const source = isUrl(x?.source) ? x.source : ''; return { text: clean(x?.text, 300), source, ok: x?.ok === true && !!source, fix: clean(x?.fix, 300) }; });
 /** The scenes of the chosen version: hook, body, call to action. */
 export const versionScenes = (v, hook = v.hook, body = v.body) => v.cut && hook === v.hook && body === v.body ? v.cut : [v.hooks[hook - 1], ...v.bodies[body - 1].scenes, v.cta].filter(s => s?.say || s?.screen);
-const show = p => `TITLE, internal: ${p.title}\nIMAGE WORDS: ${JSON.stringify(p.image)}\n${Object.entries(p.captions).map(([k, v]) => `${PLATFORMS[k]?.name ?? k} CAPTION:\n${v}`).join('\n\n')}\n${p.video ? `VIDEO, every hook, body and ending:\n${JSON.stringify({ hooks: p.video.hooks, bodies: p.video.bodies, cta: p.video.cta, cut: p.video.cut })}` : ''}`;
+const show = p => `TITLE, internal: ${p.title}\nIMAGE WORDS: ${JSON.stringify(p.image)}\n${p.clip ? `FOOTAGE: ${p.clip.about || 'not described'}\nWORDS SPOKEN IN IT, not checked: ${p.clip.words || 'none written down'}\n` : ''}${Object.entries(p.captions).map(([k, v]) => `${PLATFORMS[k]?.name ?? k} CAPTION:\n${v}`).join('\n\n')}\n${p.video ? `VIDEO, every hook, body and ending:\n${JSON.stringify({ hooks: p.video.hooks, bodies: p.video.bodies, cta: p.video.cta, cut: p.video.cut })}` : ''}`;
 
 export function makePipeline({ db, brain, emit, practice }) {
   const running = new Map(); let busy = null, closed = false;
@@ -39,7 +39,7 @@ export function makePipeline({ db, brain, emit, practice }) {
   const context = (id, brief) => `TODAY: ${today()}\n\n<brand>\n${brandText()}\n</brand>\n\n<lessons>\n${lessonsText(db) || 'None yet.'}\n</lessons>\n\n<brain>\n${recall(db, `${brief} ${db.setting('brand', {}).what ?? ''}`) || 'Nothing saved yet.'}\n</brain>\n\nWHAT THE OWNER TOLD YOU BEFORE\n${db.setting('answers', {})[id] || 'Nothing yet.'}\n\nTHE OWNER ASKED FOR\n${brief || 'Nothing special. Choose the best idea for today.'}`;
 
   /** Runs one agent as a saved step. A finished step is never paid for twice. */
-  async function step(job, key, agent, prompt, { json = true, web = WEB.has(agent) ? 5 : 0, ok = () => true } = {}) {
+  async function step(job, key, agent, prompt, { json = true, web = WEB.has(agent) ? 5 : 0, ok = () => true, files } = {}) {
     let row = db.get('SELECT * FROM steps WHERE job IS ? AND key=?', job, key);
     if (row?.state === 'done') return JSON.parse(row.out);
     const id = row?.id ?? db.insert('steps', { job, key, agent, state: 'working', task: clean(prompt, 400), started: now() });
@@ -53,7 +53,7 @@ export function makePipeline({ db, brain, emit, practice }) {
     try {
       const note = [db.setting('notes', {})[agent], skillsFor(db, agent)].filter(Boolean).join('\n\n'); let out = null, extra = '';
       for (let go = 0; go < 2 && !out; go++) {
-        const r = await brain.ask({ agent, key, system: system(BY[agent], note), prompt: prompt + extra, web, on, signal: ctl.signal });
+        const r = await brain.ask({ agent, key, system: system(BY[agent], note), prompt: prompt + extra, web, on, files, signal: ctl.signal });
         usd += r.usd; tokens += r.tokens; db.update('steps', id, { usd, tokens, trail: JSON.stringify(r.trail) });
         if (!json) out = { text: r.text.trim() };
         else { const v = readJson(r.text); if (v && ok(v)) out = v; else extra = '\n\nYour last reply was not the JSON object asked for. Reply with only that object.'; }
@@ -80,7 +80,7 @@ export function makePipeline({ db, brain, emit, practice }) {
       post.claims = cleanClaims(f.claims); const wrong = post.claims.filter(c => !c.ok); let why;
       if (wrong.length) { post.review = null; why = 'The fact checker sent it back:\n' + wrong.map(c => `"${c.text}": ${c.fix || 'no source found'}`).join('\n'); }
       else {
-        const v = await step(job, 'rules' + k, 'compliance-reviewer', base('compliance-reviewer') + `\n\n<work>\n${show(post)}\n</work>\n\nChecked claims: ${JSON.stringify(post.claims)}\nThe image and the text video are drawn by the app with no outside footage, photo, music or real person. The owner confirms rights for any file they add.\nPosts from the last 14 days: ${recent()}` + J + SHAPE.rules, { ok: v => typeof v.pass === 'boolean' });
+        const v = await step(job, 'rules' + k, 'compliance-reviewer', base('compliance-reviewer') + `\n\n<work>\n${show(post)}\n</work>\n\nChecked claims: ${JSON.stringify(post.claims)}\n${post.clip ? 'The picture is footage the owner added. The owner confirmed the right to use it and watches it before approving.' : 'The image and the text video are drawn by the app with no outside footage, photo, music or real person. The owner confirms rights for any file they add.'}\nPosts from the last 14 days: ${recent()}` + J + SHAPE.rules, { ok: v => typeof v.pass === 'boolean' });
         post.review = { pass: v.pass === true, at: now(), notes: list(v.problems).slice(0, 8).map(p => clean([p?.line && `"${p.line}"`, p?.reason, p?.fix].filter(Boolean).join(' '), 400)), digest: contentDigest(post) };
         if (post.review.pass) return post;
         why = 'The compliance reviewer sent it back:\n' + post.review.notes.join('\n');
@@ -95,16 +95,27 @@ export function makePipeline({ db, brain, emit, practice }) {
     const p = `\n\n<work>\n${show(post)}\n</work>\n\nCHANGE NEEDED\n${why}\n\nReturn your part in full. Change only what is needed.`;
     const [c, i, s] = await Promise.all([
       step(job, `copy${tag}fix`, 'copywriter', base('copywriter') + p + J + SHAPE.copy, { ok: v => v.captions }),
-      step(job, `image${tag}fix`, 'visual-designer', base('visual-designer') + p + J + SHAPE.image, { ok: v => v.image }),
+      post.image ? step(job, `image${tag}fix`, 'visual-designer', base('visual-designer') + p + J + SHAPE.image, { ok: v => v.image }) : null,
       post.video ? step(job, `script${tag}fix`, 'video-scriptwriter', base('video-scriptwriter') + p + J + SHAPE.script, { ok: v => !!cleanScript(v) }) : null]);
     post.captions = { ...post.captions, ...cleanCaptions(c.captions, Object.keys(post.captions)) };
-    post.image = cleanImage(i.image) ?? post.image;
+    if (i) post.image = cleanImage(i.image) ?? post.image;
     if (s) { const n = cleanScript(s); post.video = { ...n, hook: Math.min(post.video.hook, n.hooks.length), body: Math.min(post.video.body, n.bodies.length) }; }
     if (post.media) post.media = post.media.filter(m => m.own);
     post.approval = null;
   }
 
+  /** A post around footage the owner already has: captions, the checks, then the desk. */
+  async function clipWork(j) {
+    const f = db.get('SELECT * FROM footage WHERE id=?', j.footage), base = id => context(id, j.brief), plats = db.setting('platforms', ['instagram', 'youtube', 'facebook']); if (!f) throw new Stop('input', 'That footage is gone.');
+    stage(j.id, 'Creative'); const about = [f.about, f.note].filter(Boolean).join(' ');
+    const c = await step(j.id, 'copy', 'copywriter', base('copywriter') + `\n\n<work>\nTHE FOOTAGE: ${f.title}\nWHAT IT SHOWS: ${about || 'not described'}\nWORDS SPOKEN IN IT: ${f.words || 'not written down'}\n</work>\n\nWrite one caption for each of: ${plats.join(', ')}. Use those names as the keys. Say only what the footage or <brand> supports.\n${plats.map(p => `${p}: ${PLATFORMS[p].guide}`).join('\n')}` + J + SHAPE.copy, { ok: v => Object.keys(cleanCaptions(v.captions, plats)).length });
+    const post = { title: clean(f.title, 90), goal: '', facts: [], captions: cleanCaptions(c.captions, plats), image: null, video: null, clip: { about, words: f.words }, media: [{ file: f.file, name: f.title, type: f.type, size: f.size, own: true, label: '', use: true, at: now() }], claims: null, review: null, approval: null, rights: true };
+    stage(j.id, 'Quality'); await check(j.id, post, base);
+    if (!db.get('SELECT 1 x FROM posts WHERE job=?', j.id)) emit('post', { id: db.insert('posts', { job: j.id, practice: practice ? 1 : 0, title: post.title, data: JSON.stringify(post), state: 'desk', created: now() }) });
+    stage(j.id, 'You');
+  }
   async function work(j) {
+    if (j.footage) return clipWork(j);
     const base = id => context(id, j.brief), plats = db.setting('platforms', ['instagram', 'youtube', 'facebook']);
     stage(j.id, 'Research');
     const names = ['trend-scout', 'breakout-analyst', 'audience-analyst'];
@@ -163,7 +174,7 @@ export function makePipeline({ db, brain, emit, practice }) {
     finally { if (!closed) { db.update('posts', postId, { state: 'desk', data: JSON.stringify({ ...post, problem: post.review?.pass ? null : post.problem ?? null }) }); emit('post', { id: postId }); } }
   }
   return {
-    start(brief, idea = null) { const id = db.insert('jobs', { brief: clean(brief, 3000), state: 'queued', stage: 'Command', practice: practice ? 1 : 0, idea, created: now() }); emit('job', { id }); setImmediate(next); return id; },
+    start(brief, idea = null, footage = null) { const id = db.insert('jobs', { brief: clean(brief, 3000), state: 'queued', stage: 'Command', practice: practice ? 1 : 0, idea, footage, created: now() }); emit('job', { id }); setImmediate(next); return id; },
     stop(id) { const j = db.get('SELECT * FROM jobs WHERE id=?', id); if (!j) return; if (j.state === 'queued') db.update('jobs', id, { state: 'stopped', ended: now() }); for (const [s, c] of running) if (db.get('SELECT job FROM steps WHERE id=?', s)?.job === id) c.abort(); emit('job', { id }); },
     again(id) { const j = db.get('SELECT * FROM jobs WHERE id=?', id); if (j && ['failed', 'stopped'].includes(j.state)) { db.update('jobs', id, { state: 'queued', error: null, ended: null }); emit('job', { id }); setImmediate(next); } },
     soloRun, solo: (agent, task) => soloRun(agent, task).id, recheck, step, context,
