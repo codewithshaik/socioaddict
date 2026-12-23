@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, statfsSync, statSync, un
 import { cpus, freemem, hostname, networkInterfaces, platform, release, totalmem, uptime } from 'node:os';
 import { join } from 'node:path';
 import { BY, CODE_ONLY, PLATFORMS } from './agents.js';
-import { MODELS } from './claude.js';
+import { MODELS } from './plan.js';
 import { now, today } from './db.js';
 import { clean, isUrl } from './gate.js';
 
@@ -82,6 +82,7 @@ export function makePlus({ db, line, z, emit, practice, dir, files, secrets, sav
   async function send(id, text) {
     const t = talk(id); text = clean(text, t.kind === 'email' ? 6000 : 1500).trim(); if (!text) fail(400, 'Write the reply first.'); if (practice) { db.update('talks', id, { state: 'answered', reply: text, draft: null, sent: now() }); emit('talks'); return { practice: true }; }
     if (t.kind === 'email') { await mail.send(t, text); db.update('talks', id, { state: 'answered', reply: text, draft: null, note: null, sent: now() }); emit('talks'); return; }
+    if (t.platform === 'x') fail(409, 'X charges for its use, so the app does not send there. Answer in X itself.');
     const key = 'agency-' + createHash('sha256').update(`${t.kind}:${t.remote}:${t.at}:${text}`).digest('hex').slice(0, 40);
     await (t.kind === 'comment' ? z.replyComment(t.remote, text, key) : z.sendMessage(t.remote, text, key)); db.update('talks', id, { state: 'answered', reply: text, draft: null, sent: now() }); emit('talks');
   }
@@ -102,7 +103,7 @@ export function makePlus({ db, line, z, emit, practice, dir, files, secrets, sav
 
   function usage() {
     const from = today(new Date(Date.now() - 29 * 864e5)), month = today().slice(0, 7);
-    return { days: db.all('SELECT day, model, SUM(usd) usd, SUM(tokens) tokens, COUNT(*) calls FROM spend WHERE day>=? GROUP BY day, model ORDER BY day', from), agents: db.all("SELECT agent, SUM(usd) usd, SUM(tokens) tokens, COUNT(*) calls, SUM(CASE WHEN day=? THEN usd ELSE 0 END) today FROM spend WHERE day LIKE ? || '%' GROUP BY agent ORDER BY usd DESC", today(), month), month: db.get("SELECT COALESCE(SUM(usd),0) usd, COALESCE(SUM(tokens),0) tokens, COUNT(*) calls FROM spend WHERE day LIKE ? || '%'", month), posts: db.get("SELECT COUNT(*) n FROM posts WHERE created LIKE ? || '%'", month).n, limits: db.setting('limits', {}), monthCap: db.setting('monthCap', 0), models: MODELS };
+    return { days: db.all('SELECT day, model, SUM(tokens) tokens, COUNT(*) calls FROM spend WHERE day>=? GROUP BY day, model ORDER BY day', from), agents: db.all("SELECT agent, SUM(tokens) tokens, COUNT(*) calls, SUM(day=?) today FROM spend WHERE day LIKE ? || '%' GROUP BY agent ORDER BY calls DESC", today(), month), month: db.get("SELECT COALESCE(SUM(tokens),0) tokens, COUNT(*) calls FROM spend WHERE day LIKE ? || '%'", month), posts: db.get("SELECT COUNT(*) n FROM posts WHERE created LIKE ? || '%'", month).n, limits: db.setting('runLimits', {}), models: MODELS };
   }
   const api = {
     'POST /api/todos': (_, b) => { const title = clean(b.title, 200).trim(); if (!title) fail(400, 'Write the task first.'); if (b.agent && (!BY[b.agent] || CODE_ONLY.has(b.agent))) fail(400, 'Choose an agent from the list.'); const row = { title, note: clean(b.note, 2000), agent: b.agent || '', due: DAY.test(b.due ?? '') ? b.due : null, high: b.high ? 1 : 0, updated: now() }; const id = +b.id ? (todo(+b.id), db.update('todos', +b.id, row), +b.id) : db.insert('todos', { ...row, created: now() }); emit('todos'); return { id }; },
@@ -120,7 +121,7 @@ export function makePlus({ db, line, z, emit, practice, dir, files, secrets, sav
     'POST /api/ads': (_, b) => { const l = (Array.isArray(b.rows) ? b.rows : [b]).slice(0, 5000).map(r => { const name = clean(r.name, 160).trim(); if (!name || !DAY.test(r.date ?? '')) fail(400, 'Every line needs a campaign and a date.'); return [name, clean(r.platform, 40) || 'Other', r.date, sum(r.spend || 0), count(r.shown), count(r.clicks), count(r.leads), r.revenue === '' || r.revenue == null ? null : sum(r.revenue)]; }); db.raw.exec('BEGIN'); try { for (const r of l) db.run('INSERT OR REPLACE INTO ads VALUES (?,?,?,?,?,?,?,?)', ...r); db.raw.exec('COMMIT'); } catch (e) { db.raw.exec('ROLLBACK'); throw e; } emit('deals'); return { added: l.length }; },
     'POST /api/ads/delete': (_, b) => { db.run('DELETE FROM ads WHERE name=? AND platform=?', String(b.name), String(b.platform)); emit('deals'); },
     'GET /api/usage': usage,
-    'POST /api/limits': (_, b) => { if (b.agent) { if (!BY[b.agent]) fail(404, 'No such agent.'); const l = db.setting('limits', {}), v = b.usd === '' || b.usd == null ? null : Number(b.usd); if (v != null && !(v >= 0 && v <= 200)) fail(400, 'Choose a limit between $0 and $200.'); if (v == null) delete l[b.agent]; else l[b.agent] = v; db.save('limits', l); } if (b.month !== undefined) { const m = Number(b.month || 0); if (!(m >= 0 && m <= 5000)) fail(400, 'Choose a monthly limit between $0 and $5,000.'); db.save('monthCap', m); } emit('settings'); },
+    'POST /api/limits': (_, b) => { if (!BY[b.agent]) fail(404, 'No such agent.'); const l = db.setting('runLimits', {}), v = b.runs === '' || b.runs == null ? null : Number(b.runs); if (v != null && !(Number.isInteger(v) && v >= 0 && v <= 500)) fail(400, 'Choose between 0 and 500 runs a day.'); if (v == null) delete l[b.agent]; else l[b.agent] = v; db.save('runLimits', l); emit('settings'); },
     'POST /api/ask': async (_, b) => {
       const q = clean(b.q, 600).trim(); if (!q) fail(400, 'Write a question first.'); const w = new Set(q.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []), all = [...db.all('SELECT id, area, title, text, url, at FROM memory ORDER BY id DESC LIMIT 2000'), ...Object.entries(db.setting('brand', {})).filter(([, v]) => v?.trim?.()).map(([k, v]) => ({ id: 'brand-' + k, area: 'Brand', title: k, text: v, url: '', at: null }))];
       const l = all.map(m => { const t = new Set((m.title + ' ' + m.text).toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []); let s = 0; for (const x of w) if (t.has(x)) s++; return { m, s }; }).filter(x => x.s).sort((a, c) => c.s - a.s).slice(0, 12).map(x => x.m); if (!l.length) return { text: 'Nothing in the Brain is about this yet.', notes: [] };

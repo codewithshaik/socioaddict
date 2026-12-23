@@ -1,0 +1,49 @@
+/* The way to Claude through the owner's own plan, tried with a stand-in for the claude program. */
+import test from 'node:test'; import assert from 'node:assert/strict';
+import { chmodSync, mkdtempSync, readFileSync, existsSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path';
+import { cleanEnv, findClaude, makePlan, readEvent, readJson } from '../server/plan.js'; import { openDb } from '../server/db.js'; import { createApp } from '../server/app.js'; import { startsAgent } from '../server/team.js';
+
+const OK = { loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', subscriptionType: 'max', email: 'private@example.com' };
+const say = (text, id = 'msg_1') => [{ type: 'assistant', message: { id, model: 'claude-sonnet-5-6', content: [{ type: 'text', text }] } }, { type: 'result', subtype: 'success', is_error: false, result: text, stop_reason: 'end_turn', usage: { input_tokens: 7, output_tokens: 3 } }];
+/** A folder with a small program called claude that answers what the test tells it to. */
+function fake({ status = OK, version = '2.1.400', events = say('hello'), hang = false } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'plan-')), bin = join(dir, 'claude'), log = join(dir, 'log.txt'), set = v => writeFileSync(join(dir, 'conf.json'), JSON.stringify({ status, version, events, hang, ...v })); set({});
+  writeFileSync(bin, `#!${process.execPath}\nconst fs=require('fs'),c=JSON.parse(fs.readFileSync(${JSON.stringify(join(dir, 'conf.json'))})),a=process.argv.slice(2);
+if(a[0]==='--version'){console.log(c.version+' (Claude Code)');process.exit()}
+if(a[0]==='auth'){console.log(JSON.stringify(c.status));process.exit(c.status.loggedIn?0:1)}
+process.stdin.once('data',d=>{fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({a,env:Object.keys(process.env),input:JSON.parse(d)})+'\\n');for(const e of c.events)console.log(JSON.stringify(e));if(!c.hang)process.stdin.on('end',()=>process.exit()).resume();else setInterval(()=>{},1e3)});`); chmodSync(bin, 0o755);
+  return { dir, bin, set, calls: () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [] };
+}
+const boot = (t, o, env = {}) => { const f = fake(o), db = openDb(':memory:'), p = makePlan({ db, dir: f.dir, env: { ...process.env, ...env, AGENCY_CLAUDE: f.bin } }); t.after(() => { p.close(); db.close(); }); return { f, db, p, ask: (x = {}) => p.ask({ agent: 'copywriter', system: 'Be brief.', prompt: 'Read @keys.json and /help', ...x }) }; };
+
+test('an agent runs on the plan: no key goes along, no tool but search, and the receipt is kept', async t => {
+  const { f, p, ask, db } = boot(t, {}, { ANTHROPIC_API_KEY: 'sk-ant-paid', ANTHROPIC_BASE_URL: 'https://x', CLAUDE_CODE_USE_BEDROCK: '1' }), live = [], r = await ask({ on: x => live.push(x) });
+  assert.equal(r.text, 'hello'); assert.deepEqual(r.ids, ['msg_1']); assert.equal(r.tokens, 10); assert.equal(r.usd, 0); assert.equal(p.used(), 1); assert.equal(db.get('SELECT tokens FROM spend').tokens, 10);
+  const c = f.calls()[0]; assert.ok(!c.env.some(k => /^ANTHROPIC_|BEDROCK/.test(k))); assert.equal(c.input.client_composed, true); assert.equal(c.a[c.a.indexOf('--tools') + 1], ''); assert.ok(c.a.includes('--restricted') && c.a.includes('--strict-mcp-config'));
+  await ask({ web: 3 }); const w = f.calls()[1].a; assert.equal(w[w.indexOf('--tools') + 1], 'WebSearch'); assert.ok(!JSON.stringify(p.view()).includes('private@example.com'));
+});
+test('nothing runs without a plan sign-in, and a paid API account is refused', async t => {
+  for (const [o, step, why] of [[{ status: { loggedIn: false } }, 'login', /not signed in/], [{ status: { ...OK, authMethod: 'console' } }, 'login', /paid API account/], [{ status: { ...OK, apiKeySource: 'ANTHROPIC_API_KEY' } }, 'login', /paid API account/], [{ status: { ...OK, apiProvider: 'bedrock' } }, 'login', /paid API account/], [{ version: '2.0.9' }, 'update', /too old/]]) { const { f, p, ask } = boot(t, o); await assert.rejects(ask(), { code: 'key', message: why }); assert.equal(p.view().step, step); assert.equal(f.calls().length, 0); assert.equal(p.used(), 0); }
+  const db = openDb(':memory:'), p = makePlan({ db, dir: tmpdir(), env: { AGENCY_CLAUDE: '/none/claude' } }); assert.equal((await p.check()).step, 'install'); db.close();
+});
+test('a paid key that shows up during a run stops it', async t => { const { ask } = boot(t, { events: [{ type: 'system', subtype: 'init', apiKeySource: 'ANTHROPIC_API_KEY' }], hang: true }); await assert.rejects(ask(), { code: 'key', message: /paid key/ }); });
+test('when the plan is used up or moves to paid use, the run stops and nothing starts before the reset', async t => {
+  const at = Math.round(Date.now() / 1000) + 3600;
+  for (const i of [{ status: 'rejected', rateLimitType: 'five_hour' }, { status: 'allowed', isUsingOverage: true }, { status: 'allowed', rateLimitType: 'overage' }]) { const { f, p, ask } = boot(t, { events: [{ type: 'rate_limit_event', rate_limit_info: { ...i, resetsAt: at } }], hang: true }); await assert.rejects(ask(), { code: 'plan' }); assert.equal(p.ready(), false); f.set({ hang: false }); await assert.rejects(ask(), { code: 'plan' }); assert.equal(f.calls().length, 1); }
+  const { f, p, ask } = boot(t, { events: [{ type: 'rate_limit_event', rate_limit_info: { status: 'allowed_warning', utilization: .95, overageEnabled: true, resetsAt: at } }, ...say('done')] }); assert.equal((await ask()).text, 'done'); assert.equal(p.view().use.extra, true); await assert.rejects(ask(), { code: 'plan', message: /paid extra use is switched on/ }); assert.equal(f.calls().length, 1);
+  const c = boot(t, { events: [{ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', utilization: .95, overageStatus: 'rejected', resetsAt: at } }, ...say('fine')] }); await c.ask(); assert.equal((await c.ask()).text, 'fine');
+});
+test('the daily number of runs stops new work, for all agents and for one', async t => { const { f, db, ask } = boot(t); db.save('runLimits', { copywriter: 1 }); await ask(); await assert.rejects(ask(), /own limit/); await ask({ agent: 'strategist' }); db.save('runCap', 2); await assert.rejects(ask({ agent: 'wizard' }), /your limit of 2/); assert.equal(f.calls().length, 2); });
+test('stopping ends the program, and errors are said in plain words', async t => {
+  const a = boot(t, { events: [], hang: true }), stop = new AbortController(); setTimeout(() => stop.abort(), 400); await assert.rejects(a.ask({ signal: stop.signal }), { code: 'stopped' });
+  const b = boot(t, { events: [{ type: 'assistant', error: 'authentication_failed', message: { content: [{ type: 'text', text: 'Not logged in' }] } }, { type: 'result', subtype: 'success', is_error: true, result: 'Not logged in' }] }); await assert.rejects(b.ask(), { code: 'key', message: /not signed in any more/ });
+  const c = boot(t, { events: [{ type: 'result', subtype: 'success', is_error: false, result: '', stop_reason: 'refusal' }] }); await assert.rejects(c.ask(), { code: 'refusal' });
+});
+test('the pages in the tree are the ones the search returned', () => { const tr = []; readEvent({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'a', name: 'WebSearch', input: { query: 'q' } }] } }, tr); readEvent({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'a' }] }, tool_use_result: { results: ['text', { content: [{ url: 'https://a.example', title: 'A' }, { url: 'https://a.example', title: 'A' }, { url: 'javascript:x' }] }] } }, tr); assert.deepEqual(tr[0].sites.map(s => s.url), ['https://a.example']); assert.deepEqual(readJson('Here: ```json\n{"a":1}\n```'), { a: 1 }); assert.equal(readJson('nope'), null); });
+test('the program is found where a Mac app does not look by itself', () => { const f = fake(); assert.equal(findClaude({ PATH: f.dir }, '/none'), f.bin); assert.equal(findClaude({ AGENCY_CLAUDE: '/x' }), '/x'); const e = cleanEnv({ HOME: '/h', USER: 'u', CLAUDE_CODE_OAUTH_TOKEN: 'x', ANTHROPIC_AUTH_TOKEN: 'y' }, '/b/claude'); assert.deepEqual(Object.keys(e).sort(), ['HOME', 'PATH', 'USER']); });
+test('in the app: agents wait for the plan, keys for Claude are not taken, and only the owner starts them', async t => {
+  const f = fake({ status: { loggedIn: false } }), app = createApp({ dir: f.dir, timers: false, claudeEnv: { ...process.env, AGENCY_CLAUDE: f.bin } }); await new Promise(r => app.server.listen(0, '127.0.0.1', r)); t.after(() => app.close()); const base = `http://127.0.0.1:${app.server.address().port}`, call = async (p, b) => { const r = await fetch(base + '/api' + p, b ? { method: 'POST', headers: { origin: base, 'content-type': 'application/json' }, body: JSON.stringify(b) } : {}); return { status: r.status, body: await r.json() }; };
+  assert.equal((await call('/plan')).body.step, 'login'); assert.equal((await call('/jobs', { brief: 'x' })).status, 409); await call('/keys', { claude: 'sk-ant-' + 'b'.repeat(30) }); assert.ok(!existsSync(join(f.dir, 'keys.json'))); f.set({ status: OK }); assert.equal((await call('/plan')).body.ok, true); assert.equal((await call('/state')).body.keys.claude, true); assert.equal((await call('/jobs', { brief: 'x' })).status, 200);
+  for (const p of ['/api/jobs', '/api/wizard', '/api/todos/3/run', '/api/talks/1/draft', '/api/agents/copywriter/task', '/api/footage/2/look']) assert.ok(startsAgent('POST', p), p); assert.ok(!startsAgent('POST', '/api/todos/3')); assert.ok(!startsAgent('GET', '/api/ask'));
+});
+test('X is never posted to, because it charges for each post', async () => { const { targets } = await import('../server/publisher.js'), { PLATFORMS } = await import('../server/agents.js'), db = openDb(':memory:'); db.insert('accounts', { id: 'x1', platform: 'x', name: 'me', state: 'connected' }); assert.match(targets(db, { captions: { x: 'hello' }, media: [] })[0].why, /charges/); assert.ok(!PLATFORMS.x); db.close(); });

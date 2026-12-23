@@ -8,7 +8,7 @@ export async function dailyCheck(db, z) {
   const acc = await z.accounts(), problems = [], at = now();
   db.run("UPDATE accounts SET state='gone'");
   for (const a of acc) db.run('INSERT INTO accounts (id,platform,name,state) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET platform=excluded.platform,name=excluded.name,state=excluded.state', a.id, a.platform, a.name, a.state);
-  const live = acc.filter(a => a.state === 'connected'), ids = live.map(a => a.id); if (!ids.length) return { accounts: 0, problems };
+  const live = acc.filter(a => a.state === 'connected' && a.platform !== 'x'), ids = live.map(a => a.id); if (!ids.length) return { accounts: 0, problems };
   const attempt = async (what, fn) => { try { await fn(); } catch (e) { problems.push(`${what}: ${e.message}`); } };
   for (let i = 0; i < ids.length; i += 25) {
     const part = ids.slice(i, i + 25);

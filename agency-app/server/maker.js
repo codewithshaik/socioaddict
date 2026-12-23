@@ -21,11 +21,11 @@ export function makeMaker({ db, emit, dir, port, getPost, editable, find = brows
   const add = (post, code) => { if (db.get("SELECT 1 x FROM films WHERE post=? AND code=? AND state IN ('waiting','working')", post, code)) return; db.insert('films', { post, code, state: 'waiting', created: now() }); };
   return {
     ok: k => !!key && k === key, can: () => !!find(), stop,
-    view: () => ({ maker: { can: !!find(), auto: db.setting('makerAuto', false) }, films: db.all('SELECT * FROM films ORDER BY id DESC LIMIT 80'), film: db.setting('film', { voice: null, tight: false }) }),
+    view: () => ({ maker: { can: !!find(), auto: db.setting('makerAuto', false) }, films: db.all('SELECT * FROM films ORDER BY id DESC LIMIT 80'), film: { tight: db.setting('film', {}).tight === true } }),
     api: {
       'POST /api/films': (_, b) => { if (!find()) fail(409, 'This needs Google Chrome, Edge or Brave on the computer that runs the app.'); const r = getPost(+b.post); editable(r); const p = JSON.parse(r.data), l = (Array.isArray(b.codes) ? b.codes : []).slice(0, 60); if (!l.length || !l.every(c => CODE.test(c) && +c[1] <= (p.video?.hooks.length ?? 0) && +c[3] <= p.video.bodies.length)) fail(400, 'Choose a version of this post.'); for (const c of l) add(r.id, c); pause = 0; emit('films'); setImmediate(tick); },
       'POST /api/films/:id': (id, b) => { const f = row(id); if (b.gone) { db.run('DELETE FROM films WHERE id=?', id); if (f.state === 'working') { stop(); again(''); } } if (b.again && f.state === 'failed') db.update('films', id, { state: 'waiting', tries: 0, error: null, at: 0 }); pause = 0; emit('films'); setImmediate(tick); },
-      'POST /api/film': (_, b) => { const v = b.voice && /^[A-Za-z0-9]{10,40}$/.test(b.voice.id ?? '') ? { id: b.voice.id, name: String(b.voice.name ?? '').slice(0, 80) } : null; db.save('film', { voice: v, tight: b.tight === true }); emit('settings'); },
+      'POST /api/film': (_, b) => { db.save('film', { tight: b.tight === true }); emit('settings'); },
       'POST /api/maker': (_, b) => { db.save('makerAuto', b.auto === true); emit('settings'); setImmediate(tick); },
     },
     /* Only the hidden window calls these, with the key it was opened with. */

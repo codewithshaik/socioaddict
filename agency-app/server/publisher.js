@@ -2,7 +2,7 @@
 import { join } from 'node:path';
 import { now } from './db.js';
 import { blockers, clean, digest } from './gate.js';
-import { Stop } from './claude.js';
+import { Stop } from './plan.js';
 const VIDEO_ONLY = new Set(['youtube', 'tiktok']);
 const kind = m => m.type.startsWith('video/') ? 'video' : 'image';
 export const pickMedia = l => l.find(m => m.use) ?? l.find(m => kind(m) === 'video') ?? l[0];
@@ -10,7 +10,7 @@ export const pickMedia = l => l.find(m => m.use) ?? l.find(m => kind(m) === 'vid
 /** Which accounts this post can go to, and why the others cannot. */
 export function targets(db, post) {
   const m = pickMedia(post.media ?? []);
-  return db.all("SELECT * FROM accounts WHERE state='connected' ORDER BY platform,name").map(a => ({ ...a, why: !post.captions[a.platform]?.trim() ? 'No caption for this platform' : m && VIDEO_ONLY.has(a.platform) && kind(m) !== 'video' ? 'Needs a video' : null }));
+  return db.all("SELECT * FROM accounts WHERE state='connected' ORDER BY platform,name").map(a => ({ ...a, why: a.platform === 'x' ? 'X charges for every post, so this app does not use it' : !post.captions[a.platform]?.trim() ? 'No caption for this platform' : m && VIDEO_ONLY.has(a.platform) && kind(m) !== 'video' ? 'Needs a video' : null }));
 }
 export function makePublisher({ db, z, files, emit }) {
   const busy = new Set();

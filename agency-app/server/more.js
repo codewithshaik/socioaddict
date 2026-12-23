@@ -1,6 +1,6 @@
 /* The Wizard, the shared Brain, workflows, tracked creators, deals and money. */
 import { AGENTS, BY, CODE_ONLY } from './agents.js';
-import { Stop } from './claude.js';
+import { Stop } from './plan.js';
 import { now, today } from './db.js';
 import { clean, isUrl } from './gate.js';
 import { ranked } from './monitor.js';
@@ -142,7 +142,7 @@ export function makeMore({ db, line, brain, emit, practice, ytKey, meta, fetch: 
     projects: db.all('SELECT * FROM projects ORDER BY updated DESC LIMIT 60').map(p => ({ ...p, thinking: active.has(p.id), last: db.get('SELECT who,text FROM messages WHERE project=? ORDER BY id DESC LIMIT 1', p.id), tasks: db.all('SELECT * FROM ptasks WHERE project=? ORDER BY id', p.id).map(t => ({ ...t, state: outcome(t).state })) })),
     workflows: db.all('SELECT * FROM workflows ORDER BY id').map(w => ({ ...w, data: undefined, ...JSON.parse(w.data), days: JSON.parse(w.days), active: !!w.active, run: (r => r && { ...r, data: JSON.parse(r.data) })(db.get('SELECT * FROM runs WHERE workflow=? ORDER BY id DESC LIMIT 1', w.id)) })),
     deals: db.all('SELECT * FROM deals ORDER BY updated DESC'), money: db.all('SELECT * FROM money ORDER BY date DESC, id DESC LIMIT 1000'), stages: STAGES,
-    claude: db.all('SELECT day, SUM(usd) usd FROM spend GROUP BY day ORDER BY day DESC LIMIT 400'), creators: db.all('SELECT * FROM creators ORDER BY name'), memories: db.get('SELECT COUNT(*) n FROM memory').n,
+    creators: db.all('SELECT * FROM creators ORDER BY name'), memories: db.get('SELECT COUNT(*) n FROM memory').n,
     daily: db.all("SELECT started, agent, state FROM steps WHERE started>? ORDER BY id", new Date(Date.now() - 15 * 864e5).toISOString()), totals: db.get("SELECT COUNT(*) runs, SUM(state='done') done, SUM(state='failed') failed FROM steps WHERE state!='working'"),
     recent: Object.fromEntries(AGENTS.map(a => [a.id, db.all("SELECT state FROM steps WHERE agent=? AND state!='working' ORDER BY id DESC LIMIT 40", a.id).map(s => s.state === 'done' ? 1 : 0).reverse()])),
   });

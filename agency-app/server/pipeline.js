@@ -1,6 +1,6 @@
 /* One job goes through every department on its own. Each finished step is saved, so a restart carries on where it stopped. */
 import { AGENTS, BY, WEB, CODE_ONLY, PLATFORMS, system } from './agents.js';
-import { Stop, readJson } from './claude.js';
+import { Stop, readJson } from './plan.js';
 import { now, today } from './db.js';
 import { clean, isUrl, contentDigest, urls } from './gate.js';
 import { lessonsText } from './monitor.js';

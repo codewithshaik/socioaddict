@@ -1,4 +1,4 @@
-import { $, S, esc, draw, btn, agent, status, STATE, COLOR, face, ring, ago, usd, call, toast, dayKey, PN, when } from './core.js';
+import { $, S, esc, draw, btn, agent, status, STATE, COLOR, face, ring, ago, call, toast, dayKey, PN, when } from './core.js';
 import { bars, hint } from './draw.js'; import { Stats as X } from './stats.js'; import { deskPosts } from './office-view.js'; import { chooser, news, setupCard, show } from './extra-view.js';
 /** Everything that waits for the owner, newest first. */
 export function waiting() {

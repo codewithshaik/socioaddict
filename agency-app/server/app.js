@@ -7,7 +7,7 @@ import { Transform } from 'node:stream';
 import { extname, join, normalize } from 'node:path';
 import { openDb, now, today } from './db.js';
 import { AGENTS, BY, CODE_ONLY, PLATFORMS, WEB } from './agents.js';
-import { makeClaude, MODELS, Stop } from './claude.js';
+import { makePlan, MODEL, MODELS, Stop } from './plan.js';
 import { makePractice } from './practice.js';
 import { makePipeline, versionScenes, cleanImage, cleanCaptions, cleanScript } from './pipeline.js';
 import { makeZernio } from './zernio.js';
@@ -21,9 +21,8 @@ import { makeFootage } from './footage.js';
 import { addresses, makePlus } from './plus.js';
 import { makeExtra } from './extra.js';
 import { makeMail } from './mail.js';
-import { makeVoice } from './voice.js';
 import { makeMeta } from './meta.js';
-import { allowed, forEditor, makeTeam } from './team.js';
+import { allowed, forEditor, makeTeam, startsAgent } from './team.js';
 import { makeMaker } from './maker.js';
 import { makeProof } from './proof.js';
 import { playable } from './h264.js';
@@ -34,17 +33,17 @@ const MEDIA = { 'image/png': ['png', [0x89, 0x50, 0x4e, 0x47]], 'image/jpeg': ['
 const CSP = "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const DAY = /^\d{4}-\d\d-\d\d$/, TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-export function createApp({ dir, practice = false, password = '', hosts = [], brain, zernioFetch, ytFetch, speed = 1, timers = true, phonePort = 0, near = addresses, clipFetch, slackFetch, voiceFetch, metaFetch, mailOpts, findBrowser, movies, studioAt = 'http://127.0.0.1:4173', quit }) {
+export function createApp({ dir, practice = false, password = '', hosts = [], brain, zernioFetch, ytFetch, speed = 1, timers = true, phonePort = 0, near = addresses, clipFetch, slackFetch, metaFetch, mailOpts, findBrowser, movies, studioAt = 'http://127.0.0.1:4173', quit, claudeEnv }) {
   const files = join(dir, practice ? 'practice-files' : 'files'); mkdirSync(files, { recursive: true, mode: 0o700 });
   const db = openDb(join(dir, practice ? 'practice.db' : 'agency.db')), secretFile = join(dir, 'keys.json');
   const secrets = () => { try { return JSON.parse(readFileSync(secretFile, 'utf8')); } catch { return {}; } };
   const saveSecret = (k, v) => { const s = secrets(); if (v) s[k] = v; else delete s[k]; writeFileSync(secretFile, JSON.stringify(s), { mode: 0o600 }); chmodSync(secretFile, 0o600); };
   const listeners = new Set(), emit = (type, data = {}) => { const m = `data: ${JSON.stringify({ type, ...data })}\n\n`; for (const r of listeners) r.write(m); };
-  const claude = brain ?? (practice ? makePractice(speed) : makeClaude({ db, key: () => secrets().claude || process.env.ANTHROPIC_API_KEY }));
+  const claude = brain ?? (practice ? makePractice(speed) : makePlan({ db, dir, env: claudeEnv, onChange: () => emit('settings') })), plan = claude.check ? claude : null;
   const line = makePipeline({ db, brain: claude, emit, practice });
   const z = makeZernio({ key: () => practice ? '' : secrets().zernio, fetch: zernioFetch }), pub = makePublisher({ db, z, files, emit });
   seedFlows(db); if (practice) seedPractice(db);
-  const meta = makeMeta({ db, secrets, saveSecret, emit, practice, fetch: metaFetch }), mail = makeMail({ db, secrets, saveSecret, emit, practice, opts: mailOpts }), voice = makeVoice({ db, files, secrets, saveSecret, emit, practice, fetch: voiceFetch }), team = makeTeam({ db, emit });
+  const meta = makeMeta({ db, secrets, saveSecret, emit, practice, fetch: metaFetch }), mail = makeMail({ db, secrets, saveSecret, emit, practice, opts: mailOpts }), team = makeTeam({ db, emit });
   const more = makeMore({ db, line, emit, practice, meta, ytKey: () => practice ? '' : secrets().youtube, fetch: ytFetch });
   const plus = makePlus({ db, line, z, emit, practice, dir, files, secrets, saveSecret, zernioOn: () => !practice && !!secrets().zernio, mail, keepSkill: id => extra.keepSkill(id) });
   let checking = false;
@@ -56,7 +55,7 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
   /** Every minute: planned work, the daily check and posts that are on their way. */
   async function tick(d = new Date()) {
     const day = today(d), t = d.toTimeString().slice(0, 5), auto = db.setting('auto', { on: false, time: '09:00' });
-    if (auto.on) for (const at of slots()) if (t >= at && db.setting('auto' + at) !== day) { db.save('auto' + at, day); const i = db.get("SELECT * FROM ideas WHERE state='planned' AND day=? AND (time=? OR time IS NULL) ORDER BY time IS NULL, id LIMIT 1", day, at); line.start(i ? `Make this planned idea: ${i.title}. ${i.note}` : '', i?.id ?? null); if (i) db.update('ideas', i.id, { state: 'making' }); }
+    if (plan) await plan.check(); if (auto.on && hasKey()) for (const at of slots()) if (t >= at && db.setting('auto' + at) !== day) { db.save('auto' + at, day); const i = db.get("SELECT * FROM ideas WHERE state='planned' AND day=? AND (time=? OR time IS NULL) ORDER BY time IS NULL, id LIMIT 1", day, at); line.start(i ? `Make this planned idea: ${i.title}. ${i.note}` : '', i?.id ?? null); if (i) db.update('ideas', i.id, { state: 'making' }); }
     await more.tick(d); await plus.tick(d); await meta.tick(d, t); maker.tick(); extra.tellSlack().catch(e => console.error('Slack:', e.message)); extra.drafts().catch(e => console.error('Drafts:', e.message));
     if (!practice && secrets().zernio) { if (t >= '08:00' && db.setting('checkDay') !== day) { db.save('checkDay', day); await check().catch(() => {}); } await pub.follow(); }
   }
@@ -84,22 +83,23 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
       asks: db.setting('asks', {}), answers: db.setting('answers', {}), notes: db.setting('notes', {}), brand: db.setting('brand', {}), lessons: db.setting('lessons', []), pillars: db.setting('pillars', {}),
       work: db.all("SELECT agent, COUNT(*) runs, SUM(state='done') done, SUM(state='failed') failed, SUM(usd) usd, MAX(ended) last FROM steps GROUP BY agent"),
       accounts: db.all("SELECT * FROM accounts WHERE state!='gone' ORDER BY platform,name"), lastCheck: db.setting('lastCheck', null), checking,
-      settings: { platforms: db.setting('platforms', ['instagram', 'youtube', 'facebook']), model: db.setting('model', 'claude-opus-5-6'), cap: db.setting('cap', 3), auto: db.setting('auto', { on: false, time: '09:00' }), slots: slots(), currency: db.setting('currency', 'USD'), spent: claude.spent(), models: MODELS },
-      keys: { claude: practice || !!(s.claude || process.env.ANTHROPIC_API_KEY), zernio: !practice && !!s.zernio, youtube: !practice && !!s.youtube, clipper: clipper.on(), voice: voice.on(), slack: !practice && !!s.slack, mail: mail.on(), meta: meta.on() },
+      settings: { platforms: db.setting('platforms', ['instagram', 'youtube', 'facebook']).filter(p => PLATFORMS[p]), model: db.setting('model', MODEL), used: claude.used?.() ?? 0, cap: claude.cap(), auto: db.setting('auto', { on: false, time: '09:00' }), slots: slots(), currency: db.setting('currency', 'USD'), models: MODELS }, plan: plan?.view() ?? null,
+      keys: { claude: hasKey(), zernio: !practice && !!s.zernio, youtube: !practice && !!s.youtube, clipper: clipper.on(), slack: !practice && !!s.slack, mail: mail.on(), meta: meta.on() },
       ...more.view(), ...plus.view(), ...extra.view(), ...mail.view(), ...meta.view(), ...maker.view(), members: team.list(), canQuit: !!quit, phoneOn: plus.phone.on(), server: !!password,
     };
   }
 
-  const hasKey = () => practice || brain || secrets().claude || process.env.ANTHROPIC_API_KEY, needKey = () => { if (!hasKey()) fail(409, 'Add your Claude key in Connections, then the agents can start.'); };
+  const hasKey = () => practice || !!brain || plan.ready(), needKey = () => { if (!hasKey()) { plan.check(); fail(409, `${plan.view().why} Open Connections to see the next step.`); } };
   /* When each service last gave a real answer. A key that was never used says so. */
   const services = () => { const s = secrets(), at = k => db.setting(k, null), c = at('lastCheck'), m = at('mailPull'), t = at('metaPull'), last = practice ? null : db.get("SELECT MAX(ended) at FROM steps WHERE state='done' AND json_extract(proof,'$.by')='claude'").at, ok = 'It accepted your key when you connected it.';
-    return [['Claude', !practice && !!(s.claude || process.env.ANTHROPIC_API_KEY), last, ''], ['Zernio', !practice && !!s.zernio, c?.at, c?.problems?.[0] ?? ''], ['YouTube', !practice && !!s.youtube, null, ''], ['Email', mail.on(), m?.at, m?.problem ?? ''], ['Meta', meta.on(), t?.at, t?.problems?.[0] ?? ''], ['ElevenLabs', voice.on(), null, ok], ['Slack', !practice && !!s.slack, null, ok], ['Auto Clipper', clipper.on(), null, 'You signed in there.']].map(([name, on, when, note]) => ({ name, on, at: on ? when ?? null : null, note: on ? note : '' })); };
+    return [['Claude', !practice && hasKey(), last, ''], ['Zernio', !practice && !!s.zernio, c?.at, c?.problems?.[0] ?? ''], ['YouTube', !practice && !!s.youtube, null, ''], ['Email', mail.on(), m?.at, m?.problem ?? ''], ['Meta', meta.on(), t?.at, t?.problems?.[0] ?? ''], ['Slack', !practice && !!s.slack, null, ok], ['Auto Clipper', clipper.on(), null, 'You signed in there.']].map(([name, on, when, note]) => ({ name, on, at: on ? when ?? null : null, note: on ? note : '' })); };
   const proof = makeProof({ db, line, emit, practice, services });
   const api = {
+    'GET /api/plan': async () => { if (plan) await plan.check(true); emit('settings'); return plan?.view() ?? {}; },
     'GET /api/proof': () => proof.view(),
     'POST /api/proof': (_, b) => { needKey(); proof.start(Array.isArray(b.agents) ? b.agents.map(String) : null).catch(e => console.error('Agent test:', e.message)); },
     'POST /api/proof/stop': () => proof.stop(),
-    ...more.api, ...plus.api, ...footage.api, ...clipper.api, ...extra.api, ...voice.api, ...meta.api, ...team.api, ...maker.api,
+    ...more.api, ...plus.api, ...footage.api, ...clipper.api, ...extra.api, ...meta.api, ...team.api, ...maker.api,
     'POST /api/mail': (_, b) => mail.connect(b),
     'POST /api/quit': () => { if (!quit) fail(409, 'Stop the app where you started it.'); setTimeout(quit, 300); },
     'POST /api/clipper/connect': () => clipper.connect(`${hosts[0] ? 'https://' + hosts[0] : `http://127.0.0.1:${server.address().port}`}/clipper/back`),
@@ -142,21 +142,19 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
     'POST /api/settings': (_, b) => {
       if (b.brand && typeof b.brand === 'object') db.save('brand', Object.fromEntries(['name', 'color', 'site', 'what', 'audience', 'voice', 'competitors', 'facts', 'never'].map(k => [k, clean(b.brand[k], 6000)])));
       if (Array.isArray(b.platforms)) { const p = b.platforms.filter(x => PLATFORMS[x]); if (!p.length) fail(400, 'Choose at least one platform.'); db.save('platforms', p); }
-      if (MODELS[b.model]) db.save('model', b.model); if (b.cap !== undefined) { const c = Number(b.cap); if (!(c >= 0 && c <= 200)) fail(400, 'Choose a daily limit between $0 and $200.'); db.save('cap', c); }
+      if (MODELS[b.model]) db.save('model', b.model); if (b.cap !== undefined) { const c = Number(b.cap); if (!(Number.isInteger(c) && c >= 1 && c <= 500)) fail(400, 'Choose between 1 and 500 runs a day.'); db.save('runCap', c); }
       if (b.auto) { const l = [...new Set(Array.isArray(b.auto.times) ? b.auto.times : [b.auto.time])].filter(Boolean).sort(); if (!l.length || l.length > 6 || !l.every(x => TIME.test(x))) fail(400, 'Choose between one and six times.'); const was = db.setting('auto', { on: false }).on, had = slots(); db.save('auto', { on: b.auto.on === true, time: l[0] }); db.save('slots', l); if (b.auto.on) for (const x of l) if (new Date().toTimeString().slice(0, 5) >= x && !(was && had.includes(x))) db.save('auto' + x, today()); }
       if (['USD', 'INR', 'EUR', 'GBP', 'AED'].includes(b.currency)) db.save('currency', b.currency);
       if (b.pillars && typeof b.pillars === 'object') db.save('pillars', Object.fromEntries(Object.entries(b.pillars).filter(([k]) => /^[0-6]$/.test(k)).map(([k, v]) => [k, clean(v, 40)])));
       if (b.lesson) db.save('lessons', [...db.setting('lessons', []), { text: clean(b.lesson, 400), at: now(), by: 'you' }].slice(-60)); if (b.forget) db.save('lessons', db.setting('lessons', []).filter(l => l.at !== b.forget)); emit('settings'); },
     'POST /api/keys': async (_, b) => { if (practice) fail(409, 'Practice mode does not use keys. Start the real app to add one.');
-      if (typeof b.claude === 'string') { const k = b.claude.trim(); if (k && !/^sk-ant-[\w-]{20,}$/.test(k)) fail(400, 'That does not look like a Claude API key. It starts with sk-ant-.'); saveSecret('claude', k); }
       if (typeof b.zernio === 'string') { const k = b.zernio.trim(), old = secrets().zernio; if (k && !/^[\w.-]{16,300}$/.test(k)) fail(400, 'That does not look like a Zernio key.'); saveSecret('zernio', k); if (k) try { await check(); } catch (e) { saveSecret('zernio', old); throw e; } }
       if (typeof b.youtube === 'string') { const k = b.youtube.trim(); if (k && !/^[\w-]{30,60}$/.test(k)) fail(400, 'That does not look like a YouTube key. It starts with AIza.'); saveSecret('youtube', k); }
-      if (typeof b.voice === 'string') await voice.connect(b.voice.trim());
       if (typeof b.meta === 'string') await meta.connect(b.meta.trim());
       emit('settings'); },
     'POST /api/posts/:id/unclip': (id, b) => { const r = postRow(id); editable(r); const p = JSON.parse(r.data); if (p.clips) delete p.clips[b.slot]; lose(p); pub.put(id, p, { state: 'desk' }); },
     'POST /api/check': async () => (await check()) ?? {},
-    'POST /api/report': async () => { if (!lessonsText(db)) fail(409, 'There are no real results to report on yet.'); return { step: line.solo('analytics-reporter', 'Read the lessons and results above. Say what worked, what did not and what to make next.') }; },
+    'POST /api/report': async () => { needKey(); if (!lessonsText(db)) fail(409, 'There are no real results to report on yet.'); return { step: line.solo('analytics-reporter', 'Read the lessons and results above. Say what worked, what did not and what to make next.') }; },
   };
   const routes = Object.entries(api).map(([k, fn]) => { const [m, p] = k.split(' '); return { m, re: new RegExp('^' + p.replace(':id', '([\\w-]+)') + '$'), fn, num: /jobs|posts|ideas|steps|projects|memory|workflows|deals|money|todos|skills|talks|magnets|footage|tests|films|members/.test(p) }; });
 
@@ -210,7 +208,7 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
       if (path === '/api/login' && req.method === 'POST') { const b = await body(req); tries = tries.filter(t => t > Date.now() - 15 * 6e4); if (tries.length >= 10) fail(429, 'Too many tries. Wait 15 minutes.'); const days = Date.now() + 30 * 864e5; if (b.name) { const m = (viaPhone ? plus.phone.on() : !!password) && await team.check(b.name, b.password ?? ''); if (!m) { tries.push(Date.now()); fail(401, 'That name or password is not right.'); } res.setHeader('set-cookie', `agencyteam=${memberToken(m, days)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000${hosts.length && !viaPhone ? '; Secure' : ''}`); return json(res, 200); } if (viaPhone ? !plus.phone.check(b.password ?? '') : !password || !same(String(b.password ?? ''), password)) { tries.push(Date.now()); fail(401, 'That password is not right.'); } const exp = Date.now() + 30 * 864e5; if (viaPhone) { res.setHeader('set-cookie', `agencyphone=${phoneToken(exp)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000`); return json(res, 200); } res.setHeader('set-cookie', `agency=${token(exp)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000${hosts.length ? '; Secure' : ''}`); return json(res, 200); }
       if (path === '/api/logout' && req.method === 'POST') { res.setHeader('set-cookie', ['agency', 'agencyphone', 'agencyteam'].map(n => `${n}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`)); return json(res, 200); }
       const step = !viaPhone && req.method === 'POST' && /^\/api\/maker\/(open|next|at|done)$/.exec(path)?.[1]; if (step) { const b = await body(req); if (!maker.ok(step === 'open' ? b.key : cookie(req, 'agencymaker'))) fail(401, 'Sign in first.'); if (step !== 'open') return json(res, 200, maker.work[step](b)); res.setHeader('set-cookie', `agencymaker=${b.key}; Path=/; HttpOnly; SameSite=Strict`); return json(res, 200); }
-      let who = null; if (path.startsWith('/api/') || path.startsWith('/files/')) { who = person(req); if (!who) fail(401, 'Sign in first.'); if (path.startsWith('/api/') && !allowed(who.role, req.method, path)) fail(403, 'Your sign-in may not do this. Ask the owner.'); }
+      let who = null; if (path.startsWith('/api/') || path.startsWith('/files/')) { who = person(req); if (!who) fail(401, 'Sign in first.'); if (path.startsWith('/api/') && !allowed(who.role, req.method, path)) fail(403, 'Your sign-in may not do this. Ask the owner.'); if (plan && who.role !== 'owner' && startsAgent(req.method, path)) fail(403, "Agents run on the owner's own Claude plan, so only the owner can start them."); }
       if (viaPhone && req.method === 'POST' && ['/api/keys', '/api/phone', '/api/clipper/connect', '/api/mail', '/api/slack', '/api/quit'].includes(path)) fail(403, 'Change this on the computer itself.');
       if (path === '/api/events') { res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' }); res.write(': open\n\n'); listeners.add(res); const beat = setInterval(() => res.write(': beat\n\n'), 25e3); req.on('close', () => { clearInterval(beat); listeners.delete(res); }); return; }
       const up = /^\/api\/posts\/(\d+)\/file$/.exec(path); if (up && req.method === 'POST') return await upload(req, res, +up[1]);
@@ -219,7 +217,7 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
       for (const r of routes) { const m = r.m === req.method && r.re.exec(path); if (m) return json(res, 200, await r.fn(r.num && m[1] ? +m[1] : m[1], req.method === 'POST' ? await body(req, /\/look$|^\/api\/brain\/file$/.test(path) ? 3e7 : path === '/api/bank' ? 2e6 : 2e5) : null, who)); }
       if (path.startsWith('/api/')) fail(404, 'Not found.');
       if (!['GET', 'HEAD'].includes(req.method)) fail(405, 'Not allowed.');
-      if (path.startsWith('/files/')) { const f = path.slice(7); if (!/^[\w-]{36}\.(png|jpg|mp4|mov|webm|mp3)$/.test(f) || !existsSync(join(files, f))) fail(404, 'Not found.'); return serve(req, res, join(files, f), f.endsWith('.mp3') ? 'audio/mpeg' : Object.entries(MEDIA).find(([, v]) => f.endsWith('.' + v[0]))[0], 'private, max-age=31536000, immutable'); }
+      if (path.startsWith('/files/')) { const f = path.slice(7); if (!/^[\w-]{36}\.(png|jpg|mp4|mov|webm)$/.test(f) || !existsSync(join(files, f))) fail(404, 'Not found.'); return serve(req, res, join(files, f), Object.entries(MEDIA).find(([, v]) => f.endsWith('.' + v[0]))[0], 'private, max-age=31536000, immutable'); }
       const file = normalize(join(PUBLIC, path === '/' ? 'index.html' : decodeURIComponent(path))); if (!file.startsWith(PUBLIC) || !existsSync(file) || !statSync(file).isFile()) fail(404, 'Not found.');
       serve(req, res, file, TYPE[extname(file)] ?? 'application/octet-stream', 'no-cache');
     } catch (e) {
@@ -236,5 +234,5 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
     for (const ip of want) if (![...phones.values()].includes(ip)) { const s = http.createServer(handler); phones.set(s, ip); await new Promise(ok => { s.once('error', e => { phones.delete(s); console.error('Phone access:', e.message); ok(); }); s.listen(phoneAt(), ip, ok); }); }
   }
   const timer = timers ? setInterval(() => { tick().catch(e => console.error('Timer:', e.message)); openPhone(); clipper.follow(); }, 15e3) : null;
-  return { server, db, line, pub, tick, check, state, more, openPhone, clipper, resume: () => { plus.resume(); clipper.resume(); maker.resume(); more.resume(); line.resume(); openPhone(); }, async close() { clearInterval(timer); dropPhones(); clipper.close(); maker.close(); plus.close(); more.close(); line.close(); for (const r of listeners) r.end(); await new Promise(r => { server.close(r); server.closeAllConnections(); }); await new Promise(r => setTimeout(r, 30)); db.close(); } };
+  return { server, db, line, pub, tick, check, state, more, openPhone, clipper, resume: () => { plan?.check(); plus.resume(); clipper.resume(); maker.resume(); more.resume(); line.resume(); openPhone(); }, async close() { clearInterval(timer); dropPhones(); plan?.close(); clipper.close(); maker.close(); plus.close(); more.close(); line.close(); for (const r of listeners) r.end(); await new Promise(r => { server.close(r); server.closeAllConnections(); }); await new Promise(r => setTimeout(r, 30)); db.close(); } };
 }

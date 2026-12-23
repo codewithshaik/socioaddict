@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../server/app.js';
 import { makePractice } from '../server/practice.js';
-import { makeClaude, Stop } from '../server/claude.js';
+import { Stop } from '../server/plan.js';
 import { TESTS } from '../server/proof.js';
 import { AGENTS, CODE_ONLY } from '../server/agents.js';
 
@@ -33,7 +33,4 @@ test('a wrong answer, an invented link and a missed trap are all shown', async t
 });
 test('the test ends at once when Claude refuses the key, and says why', async t => {
   let n = 0; const brain = { by: 'claude', spent: () => 0, ask: async () => { n++; throw new Stop('key', 'Claude did not accept the key.'); } }; const a = await boot(t, { brain }); await a.post('/proof'); const v = await until(async () => { const v = await a.get('/proof'); return v.run && !v.run.on && v; }); assert.ok(n <= 3); assert.equal(v.proven, 0); assert.ok(v.run.why); assert.equal((await a.post('/proof', { agents: ['nobody'] })).status, 404);
-});
-test('the receipt is the id and the model that Claude really sent back', async () => {
-  const msg = { id: 'msg_abc', model: 'claude-other', stop_reason: 'end_turn', content: [], usage: { input_tokens: 5, output_tokens: 5 } }, client = { beta: { messages: { stream: () => ({ on() {}, finalMessage: async () => msg }) } } }, db = { get: () => ({ s: 0, t: 0 }), setting: (k, d) => d, insert() {} }; const r = await makeClaude({ db, key: () => 'k', client }).ask({ agent: 'x', system: '', prompt: 'x' }); assert.deepEqual(r.ids, ['msg_abc']); assert.equal(r.model, 'claude-other');
 });

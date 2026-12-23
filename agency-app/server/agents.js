@@ -73,7 +73,6 @@ export const PLATFORMS = {
   facebook: { name: 'Facebook', guide: 'Warm and conversational. Ask a question that invites comments. Few hashtags. Never reuse the Instagram caption unchanged.' },
   tiktok: { name: 'TikTok', guide: 'Short, plain caption that names the topic. Two to four specific hashtags.' },
   linkedin: { name: 'LinkedIn', guide: 'Lead with the useful point. Short paragraphs, no hype, at most three hashtags.' },
-  x: { name: 'X', guide: 'One clear thought in at most 270 characters. No link unless it is needed.' },
 };
 
 const stable = s => s.map((x, i) => `${i + 1}. ${x}`).join('\n');

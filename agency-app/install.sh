@@ -39,6 +39,7 @@ main() {
   if [ "$os" = darwin ] || [ -n "${AGENCY_TEST_MAC:-}" ]; then
     mac_app "Agency" 4700 ""; mac_app "Agency practice" 4701 "--practice"
     echo; echo "Done. Agency is in the Applications folder of your home folder, and on your Desktop."
+    [ -x "$HOME/.local/bin/claude" ] || command -v claude >/dev/null || echo "Next: open Agency, then Connections. It shows how to connect your own Claude plan."
     return
   fi
   echo; echo "Done. Open \"Agency practice\" on your Desktop to try it free, or \"Agency\" for the real one."

@@ -5,12 +5,15 @@ import { clean } from './gate.js';
 import { now } from './db.js';
 const fail = (status, m) => { throw Object.assign(new Error(m), { status }); }, slow = promisify(scrypt);
 /* An editor makes content. Everything that is not in this list is closed, also what is added later. */
-const EDITOR = [/^GET \/api\/(state|events|results|breakouts|research|brain|footage|talks|tests|voices|films|posts|jobs|agents|steps|skills)(\/|$)/, /^GET \/api\/activity\/(posts|agents|files)$/, /^POST \/api\/posts\/\d+\/(notes|edit|check|rights|use|unclip|reject|file)$/, /^POST \/api\/(ideas|todos)(\/\d+)?$/, /^POST \/api\/todos\/\d+\/run$/, /^POST \/api\/footage(\/file|\/\d+(\/(use|post|look))?)$/, /^POST \/api\/talks\/\d+\/(draft|done)$/, /^POST \/api\/jobs(\/\d+\/(stop|again))?$/, /^POST \/api\/(tests|films)(\/\d+)?$/, /^POST \/api\/voice(\/count)?$/];
+const EDITOR = [/^GET \/api\/(state|events|results|breakouts|research|brain|footage|talks|tests|films|posts|jobs|agents|steps|skills)(\/|$)/, /^GET \/api\/activity\/(posts|agents|files)$/, /^POST \/api\/posts\/\d+\/(notes|edit|check|rights|use|unclip|reject|file)$/, /^POST \/api\/(ideas|todos)(\/\d+)?$/, /^POST \/api\/todos\/\d+\/run$/, /^POST \/api\/footage(\/file|\/\d+(\/(use|post|look))?)$/, /^POST \/api\/talks\/\d+\/(draft|done)$/, /^POST \/api\/jobs(\/\d+\/(stop|again))?$/, /^POST \/api\/(tests|films)(\/\d+)?$/];
 /* A manager runs the agency, but keys, sign-ins and the computer stay with the owner. */
 const OWNER = [/^POST \/api\/(keys|phone|members|mail|slack|clipper|backup|awake|quit|limits|maker)(\/|$)/, /^GET \/api\/computer$/];
 export const allowed = (role, method, path) => { const k = `${method === 'HEAD' ? 'GET' : method} ${path}`; return role === 'owner' || (role === 'manager' ? !OWNER.some(r => r.test(k)) : role === 'editor' ? EDITOR.some(r => r.test(k)) : false); };
+/* A Claude plan is for one person, so nobody else may start work that runs on it. */
+const AGENTS_RUN = /^POST \/api\/(jobs|jobs\/\d+\/again|todos\/\d+\/run|talks\/\d+\/draft|footage\/\d+\/(post|look)|posts\/\d+\/check|agents\/[\w-]+\/task|workflows\/\d+\/(run|yes)|autodraft|wizard|ask|proof|report|brain\/file)$/;
+export const startsAgent = (method, path) => AGENTS_RUN.test(`${method} ${path}`);
 /** What an editor's screen gets: the content, without clients, money or spending. */
-export const forEditor = s => ({ ...s, deals: [], money: [], moves: [], ads: [], magnets: [], claude: [], projects: [], work: s.work.map(w => ({ ...w, usd: 0 })), steps: s.steps.map(x => ({ ...x, usd: 0 })), settings: { ...s.settings, spent: 0, cap: 0 }, mail: s.mail && {}, meta: s.meta && {}, notes: {}, answers: {} });
+export const forEditor = s => ({ ...s, deals: [], money: [], moves: [], ads: [], magnets: [], projects: [], work: s.work.map(w => ({ ...w, usd: 0 })), steps: s.steps.map(x => ({ ...x, usd: 0 })), plan: null, settings: { ...s.settings, used: 0, cap: 0 }, mail: s.mail && {}, meta: s.meta && {}, notes: {}, answers: {} });
 
 export function makeTeam({ db, emit }) {
   const row = id => db.get('SELECT * FROM members WHERE id=?', id), hash = async (p, salt) => (await slow(String(p), salt, 32)).toString('hex');

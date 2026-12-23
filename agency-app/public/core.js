@@ -2,14 +2,13 @@ export const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document)
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 export const S = { data: null, live: {}, res: null };
 export const still = matchMedia('(prefers-reduced-motion:reduce)').matches;
-export const PN = { instagram: 'Instagram', youtube: 'YouTube', facebook: 'Facebook', tiktok: 'TikTok', linkedin: 'LinkedIn', x: 'X' };
+export const PN = { instagram: 'Instagram', youtube: 'YouTube', facebook: 'Facebook', tiktok: 'TikTok', linkedin: 'LinkedIn' };
 export const agent = id => S.data.agents.find(a => a.id === id);
 export const btn = (d, t, c = '', x = '') => `<button data-do="${d}" class="${c}" ${x}>${t}</button>`;
 export const ago = t => { const m = (Date.now() - Date.parse(t)) / 6e4; return !t ? '' : m < 1 ? 'just now' : m < 60 ? `${Math.floor(m)} min ago` : m < 1440 ? `${Math.floor(m / 60)} h ago` : `${Math.floor(m / 1440)} d ago`; };
 export const COLOR = { Command: '#8b95a7', Research: '#ff6b6b', Strategy: '#4fd17f', Creative: '#5b9dff', Video: '#ff9d4d', Quality: '#b57cf0', Publishing: '#f27ab4', Growth: '#35c9ba' };
 export const face = a => `<i class="face" style="--c:${COLOR[a.team] ?? '#8b95a7'}">${esc(a.name.split(' ').map(w => w[0]).join('').slice(0, 2).toUpperCase())}</i>`;
 export const ring = p => `<svg class="ring" viewBox="0 0 40 40" role="img" aria-label="${p}% done"><circle cx="20" cy="20" r="16"/><circle cx="20" cy="20" r="16" pathLength="100" stroke-dasharray="${p} 100"/><text x="20" y="24">${p}</text></svg>`;
-export const usd = n => '$' + (n ?? 0).toFixed(2);
 export const when = t => t ? new Date(t).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '';
 export const dayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 export const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };

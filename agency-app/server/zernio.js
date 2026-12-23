@@ -1,7 +1,7 @@
 /* Posting and results through Zernio's API v2. Field names were read from docs.zernio.com/v2 on 22 December 2026.
    This has not been run against a real account yet. The list of calls follows FounderOS (Apache-2.0), see NOTICE. */
 import { openAsBlob } from 'node:fs';
-import { Stop } from './claude.js';
+import { Stop } from './plan.js';
 const NAME = { twitter: 'x' }, BACK = { x: 'twitter' };
 const https = u => /^https:\/\//.test(u ?? '') ? u : null;
 const wait = ms => new Promise(r => setTimeout(r, ms));
