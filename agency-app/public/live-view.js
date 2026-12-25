@@ -1,6 +1,6 @@
 /* Live: what every agent is doing right now, drawn from saved work and the live stream, and what is proven about each of them. */
 import { $, $$, S, esc, draw, btn, call, toast, face, status, STATE, COLOR, agent, ago, when, link, host, still, readable } from './core.js';
-import { create } from './stream.js'; import { count, nodes as parts } from './nodes.js';
+import { create } from './stream.js'; import { count, nodes as parts, open } from './nodes.js';
 const COLS = ['Command', 'Research', 'Strategy', 'Creative', 'Video', 'Quality', 'You', 'Publishing', 'Growth']; let flow = null, made = '', sel = null, P = null, asking = false, lastState = {}, timer = 0;
 export const stale = () => { P = null; };
 const VERDICT = { real: 'Real, all checks passed', check: 'Real, look at it', practice: 'Practice answer', failed: 'Stopped', none: 'Not run yet', unknown: 'No proof kept', working: 'Working now' };
@@ -9,7 +9,7 @@ export const source = s => !s || s.state !== 'done' ? '' : s.by === 'claude' ? '
 const secs = (a, b) => Math.max(0, (b ? Date.parse(b) : Date.now()) - Date.parse(a)) / 1000, clock = s => s < 1 ? 'under 1 s' : s < 60 ? `${Math.round(s)} s` : `${Math.floor(s / 60)} min ${String(Math.round(s % 60)).padStart(2, '0')} s`;
 const trailOf = s => S.live[s.id]?.trail ?? s.trail ?? [], pages = s => new Set(trailOf(s).flatMap(t => t.sites.map(x => x.url))).size;
 const job = () => S.data.jobs.find(j => j.id === S.data.showing), mine = () => { const l = S.data.steps.filter(s => s.job && s.job === S.data.showing); return [...l, ...S.data.steps.filter(s => !s.job && s.state === 'working')]; };
-const now = id => { const s = status(id), w = s.step?.state === 'working' ? s.step : null, t = w ? trailOf(w).at(-1) : null; return !w ? s.s === 'idle' ? 'Ready' : STATE[s.s] : t && !t.sites.length && !t.error ? 'Searching' : readable(S.live[w.id]?.text) || /[{"]/.test(S.live[w.id]?.text ?? '') ? 'Writing' : t ? 'Reading' : 'Thinking'; };
+const now = id => { const s = status(id), w = s.step?.state === 'working' ? s.step : null, t = w ? trailOf(w).at(-1) : null; return !w ? s.s === 'idle' ? 'Ready' : STATE[s.s] : t && open(t) ? t.tool ? 'Using a tool' : 'Searching' : readable(S.live[w.id]?.text) || /[{"]/.test(S.live[w.id]?.text ?? '') ? 'Writing' : t ? 'Reading' : 'Thinking'; };
 
 /* ---- the map ---- */
 function place() {
@@ -32,7 +32,7 @@ function map() {
 
 /* ---- numbers, stream, feed and time line: all counted from saved runs ---- */
 function numbers() {
-  const l = mine(), w = l.filter(s => s.state === 'working'), t = l.flatMap(trailOf), n = [['Working now', w.length], ['Searches', t.length], ['Pages seen', new Set(t.flatMap(x => x.sites.map(y => y.url))).size], ['Finished', `${l.filter(s => s.state === 'done').length}`], ['Words read and written', l.reduce((a, s) => a + s.tokens, 0).toLocaleString(), 'in tokens'], ['Extra cost', 'None', S.data.practice ? '' : 'included in your plan']];
+  const l = mine(), w = l.filter(s => s.state === 'working'), t = l.flatMap(trailOf), n = [['Working now', w.length], ['Searches and tools', t.length], ['Pages seen', new Set(t.flatMap(x => x.sites.map(y => y.url))).size], ['Finished', `${l.filter(s => s.state === 'done').length}`], ['Words read and written', l.reduce((a, s) => a + s.tokens, 0).toLocaleString(), 'in tokens'], ['Extra cost', 'None', S.data.practice ? '' : 'included in your plan']];
   return n.map(([k, v, x]) => `<div><span>${k}</span><b>${v}</b>${x ? `<small>${x}</small>` : ''}</div>`).join('');
 }
 const focus = () => { const w = S.data.steps.filter(s => s.state === 'working'); return sel ? S.data.steps.filter(s => s.agent === sel).sort((a, b) => b.id - a.id)[0] : w.at(-1) ?? null; };
@@ -41,10 +41,10 @@ function screen() {
   const st = status(a.id); if (!s) return `<div class="who2">${face(a)}<span><b>${esc(a.name)}</b><small>${esc(a.job)}</small></span></div><p>${esc(a.code ? st.text : 'This agent has no saved work in this job.')}</p>${btn('goto', 'Open in the 3D office', '', `data-id="office/agent/${esc(a.id)}"`)}`;
   const T = trailOf(s), w = s.state === 'working', c = w ? null : count(parts(s)), say = w ? readable(S.live[s.id]?.text) : s.state === 'failed' ? s.error : s.out?.summary || s.out?.text || '';
   return `<div class="who2">${face(a)}<span><b>${esc(a.name)}</b><small>${w ? `${now(a.id)}, <span data-since="${s.started}">${clock(secs(s.started))}</span>` : `${STATE[s.state] ?? s.state}, took ${clock(secs(s.started, s.ended))}`}</small></span>${w ? '<em class="src" data-v="live">Live</em>' : source(s)}</div>
-  <div class="term" data-s="${s.state}">${esc(say || (T.length ? '' : 'Starting'))}</div>${T.map(t => `<div class="srch"><b>${esc(t.q)}</b><small>${t.error ? 'The search did not work' : t.sites.length ? `${t.sites.length} pages` : 'Searching now'}</small><p>${[...new Map(t.sites.map(x => [host(x.url), x])).values()].slice(0, 8).map(x => link(x.url, host(x.url))).join('')}</p></div>`).join('')}${c?.results ? `<p><small>${c.results} results${c.dropped ? `, ${c.dropped} left out` : ''}</small></p>` : ''}<div class="acts">${btn('tree', w ? 'Watch its live tree' : 'Open its tree', 'main', `data-id="${s.id}"`)}${btn('goto', 'See it in the 3D office', '', `data-id="office/agent/${esc(a.id)}"`)}</div>`;
+  <div class="term" data-s="${s.state}">${esc(say || (T.length ? '' : 'Starting'))}</div>${T.map(t => `<div class="srch"><b>${esc(t.q)}</b><small>${t.tool ? esc(t.error ? `No answer. ${t.note ?? ''}` : t.note || 'Using it now') : t.error ? 'The search did not work' : t.sites.length ? `${t.sites.length} pages` : 'Searching now'}</small><p>${[...new Map(t.sites.map(x => [host(x.url), x])).values()].slice(0, 8).map(x => link(x.url, host(x.url))).join('')}</p></div>`).join('')}${c?.results ? `<p><small>${c.results} results${c.dropped ? `, ${c.dropped} left out` : ''}</small></p>` : ''}<div class="acts">${btn('tree', w ? 'Watch its live tree' : 'Open its tree', 'main', `data-id="${s.id}"`)}${btn('goto', 'See it in the 3D office', '', `data-id="office/agent/${esc(a.id)}"`)}</div>`;
 }
 function feed() {
-  const e = []; for (const s of mine()) { const a = agent(s.agent)?.name ?? 'Agent', add = (at, t, k = '') => at && e.push({ at, a, t, k, id: s.id, c: COLOR[agent(s.agent)?.team] }); add(s.started, 'started'); for (const t of trailOf(s)) add(t.at, t.error ? `could not search for "${t.q}"` : t.sites.length ? `searched "${t.q}" and got ${t.sites.length} pages` : `is searching "${t.q}"`); if (s.ended) add(s.ended, s.state === 'done' ? `finished. ${s.out?.summary ?? ''}` : `stopped. ${s.error ?? ''}`, s.state); }
+  const e = []; for (const s of mine()) { const a = agent(s.agent)?.name ?? 'Agent', add = (at, t, k = '') => at && e.push({ at, a, t, k, id: s.id, c: COLOR[agent(s.agent)?.team] }); add(s.started, 'started'); for (const t of trailOf(s)) add(t.at, t.tool ? `${t.error ? 'got no answer from' : open(t) ? 'is using' : 'used'} ${t.q}${t.note && !t.error ? `. ${t.note}` : ''}` : t.error ? `could not search for "${t.q}"` : t.sites.length ? `searched "${t.q}" and got ${t.sites.length} pages` : `is searching "${t.q}"`); if (s.ended) add(s.ended, s.state === 'done' ? `finished. ${s.out?.summary ?? ''}` : `stopped. ${s.error ?? ''}`, s.state); }
   return e.sort((a, b) => b.at.localeCompare(a.at)).slice(0, 40).map(x => `<li><button data-do="tree" data-id="${x.id}" style="--c:${x.c}"><time>${new Date(x.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' })}</time><span><b>${esc(x.a)}</b> ${esc(x.t.slice(0, 150))}</span></button></li>`).join('');
 }
 function lanes() {

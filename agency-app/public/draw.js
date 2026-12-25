@@ -22,7 +22,7 @@ export const f1 = n => Math.round(n * 10) / 10;
 /** A hub with branches and leaves, used by Skills and Creators. */
 export function star(center, groups) {
   const n = groups.length, o = []; groups.forEach((g, i) => { const a = -Math.PI / 2 + i / n * Math.PI * 2, [x, y] = polar(g.r ?? 200, a), k = g.leaves?.length ?? 0, span = Math.min(1.5, Math.PI * 2 / n * 1.0);
-    o.push(`<path class="wire" d="M0 0L${f1(x)} ${f1(y)}"/>`); (g.leaves ?? []).forEach((l, j) => { const b = a + (k > 1 ? (j / (k - 1) - .5) * span : 0), [u, v] = polar(330 + (j % 2) * 26, b); o.push(`<path class="wire" d="M${f1(x)} ${f1(y)}Q${f1((x + u) / 2 + x * .1)} ${f1((y + v) / 2 + y * .1)} ${f1(u)} ${f1(v)}"/><circle class="leaf" cx="${f1(u)}" cy="${f1(v)}" r="6" tabindex="0" data-tip="${esc(l)}"/>`); });
+    o.push(`<path class="wire" d="M0 0L${f1(x)} ${f1(y)}"/>`); (g.leaves ?? []).forEach((l, j) => { const b = a + (k > 1 ? (j / (k - 1) - .5) * span : 0), [u, v] = polar(330 + (j % 2) * 26, b); o.push(`<path class="wire" d="M${f1(x)} ${f1(y)}Q${f1((x + u) / 2 + x * .1)} ${f1((y + v) / 2 + y * .1)} ${f1(u)} ${f1(v)}"/><circle class="leaf" cx="${f1(u)}" cy="${f1(v)}" r="6" tabindex="0" data-tip="${esc(l.t ?? l)}" ${l.c ? `style="fill:${l.c}"` : ''}/>`); });
     o.push(`<g class="hub" ${g.attr ?? ''} tabindex="0" role="button" data-tip="${esc(g.tip ?? g.name)}"><circle cx="${f1(x)}" cy="${f1(y)}" r="${g.size ?? 15}" style="fill:${g.color}"/><text x="${f1(x)}" y="${f1(y + (g.size ?? 15) + 20)}">${esc(g.name)}</text></g>`); });
   return `${o.join('')}<circle class="core" r="26"/><text class="big" y="52">${esc(center)}</text>`;
 }

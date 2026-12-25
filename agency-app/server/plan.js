@@ -1,6 +1,7 @@
 /* Runs one agent once through the owner's own Claude Code, signed in with the owner's own Claude plan. The app never sees the sign-in, uses no API key, and stops before paid extra use where Claude Code reports it. */
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -47,7 +48,7 @@ export function makePlan({ db, dir, env = process.env, onChange = () => {} }) {
   let last = { ok: false, why: 'Looking for Claude Code on this computer.', at: 0 }, checking = null; const live = new Set();
   const used = () => db.get('SELECT COUNT(*) n FROM spend WHERE day=?', today()).n, cap = () => db.setting('runCap', RUNS);
   const pause = () => { const p = db.setting('planPause', null); return p && p.until > Date.now() ? p : null; };
-  const start = (bin, args, opt = {}) => { const work = join(dir, 'claude-work'); mkdirSync(work, { recursive: true, mode: 0o700 }); const c = spawn(bin, args, { cwd: work, env: cleanEnv(env, bin), stdio: ['pipe', 'pipe', 'pipe'], ...opt }); live.add(c); c.on('close', () => live.delete(c)); c.on('error', () => live.delete(c)); c.stdin.on('error', () => {}); return c; };
+  const start = (bin, args, opt = {}) => { const work = join(dir, 'claude-work'); mkdirSync(work, { recursive: true, mode: 0o700 }); const c = spawn(bin, args, { cwd: work, env: { ...cleanEnv(env, bin), ENABLE_TOOL_SEARCH: 'false' }, stdio: ['pipe', 'pipe', 'pipe'], ...opt }); live.add(c); c.on('close', () => live.delete(c)); c.on('error', () => live.delete(c)); c.stdin.on('error', () => {}); return c; };
   const read = (bin, args) => new Promise(ok => { let s = ''; const c = start(bin, args, { timeout: 20e3 }); c.stdin.end(); c.stdout.on('data', d => { if (s.length < 2e4) s += d; }); c.stderr.resume(); c.on('error', () => ok('')); c.on('close', () => ok(s)); });
 
   async function look() {
@@ -71,13 +72,15 @@ export function makePlan({ db, dir, env = process.env, onChange = () => {} }) {
     return null;
   }
 
-  /** ask({agent, system, prompt, files, web, on, signal}) gives {text, trail, usd, tokens, ids, model}. */
-  async function ask({ agent, system, prompt, files = [], web = 0, on = () => {}, signal }) {
+  /** ask({agent, system, prompt, files, web, box, on, signal}) gives {text, trail, usd, tokens, ids, model}. The box holds the agent's own tools. */
+  async function ask({ agent, system, prompt, files = [], web = 0, box = null, on = () => {}, signal }) {
     const p = pause(); if (p) throw new Stop('plan', p.why); const c0 = await check(); if (!c0.ok) throw new Stop('key', c0.why); if (signal?.aborted) throw new Stop('stopped', 'You stopped it.');
     if (used() >= cap()) throw new Stop('budget', `The agents reached your limit of ${cap()} runs for today. Raise it in Settings or carry on tomorrow.`);
     const own = db.setting('runLimits', {})[agent]; if (own != null && db.get('SELECT COUNT(*) n FROM spend WHERE day=? AND agent=?', today(), agent).n >= own) throw new Stop('budget', `This agent reached its own limit of ${own} runs for today. You can change it under Usage.`);
     const model = MODELS[db.setting('model', MODEL)] ? db.setting('model', MODEL) : MODEL, row = db.insert('spend', { day: today(), agent, usd: 0, at: now(), model, tokens: 0 }), trail = [], ids = new Set();
-    const tools = web ? ['--tools', 'WebSearch', '--allowedTools', 'WebSearch'] : ['--tools', ''], sys = web ? `${system}\n\nUse WebSearch at most ${web} times. Only cite addresses that your searches or your task gave you.` : system;
+    /* Claude Code gets the web search or nothing of its own, and the agent's few read-only tools from this app. Their address and secret go in a file that only this user can read, not on the command line. */
+    const gear = box?.names?.length ? await box.start(trail, () => on({ trail })) : null, card = gear && join(dir, 'claude-work', `tools-${randomBytes(9).toString('hex')}.json`); if (gear) { mkdirSync(join(dir, 'claude-work'), { recursive: true, mode: 0o700 }); writeFileSync(card, JSON.stringify(gear), { mode: 0o600 }); }
+    const may = [...(web ? ['WebSearch'] : []), ...(gear ? box.names.map(n => 'mcp__agency__' + n) : [])], tools = ['--tools', web ? 'WebSearch' : '', ...(gear ? ['--mcp-config', card] : []), ...(may.length ? ['--allowedTools', may.join(',')] : [])], sys = web ? `${system}\n\nUse WebSearch at most ${web} times. Only cite addresses that your searches, your tools or your task gave you.` : system;
     const c = start(c0.bin, ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--restricted', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence', '--no-chrome', '--permission-prompts', 'none', '--permission-mode', 'dontAsk', '--model', model, '--effort', 'medium', '--system-prompt', sys, ...tools]);
     let text = '', seen = '', done = null, wrong = null, err = '', used_ = ''; const kill = why => { wrong ??= why; c.kill('SIGTERM'); setTimeout(() => c.exitCode == null && c.signalCode == null && c.kill('SIGKILL'), 4000).unref(); };
     const halt = () => kill(new Stop('stopped', 'You stopped it.')); signal?.addEventListener('abort', halt, { once: true }); const slow = setTimeout(() => kill(new Stop('long', 'This took more than 10 minutes, so it was stopped. Try a smaller task.')), 6e5);
@@ -86,6 +89,7 @@ export function makePlan({ db, dir, env = process.env, onChange = () => {} }) {
     createInterface({ input: c.stdout }).on('line', l => {
       let m; try { m = JSON.parse(l); } catch { return; }
       if (m.type === 'system' && m.subtype === 'init' && m.apiKeySource && m.apiKeySource !== 'none') return kill(new Stop('key', 'Claude Code wanted to use a paid key, so the app stopped it.'));
+      if (gear && m.type === 'system' && m.subtype === 'init' && m.mcp_servers?.find(x => x.name === 'agency')?.status !== 'connected') { trail.push({ id: 'tools', tool: 'tools', q: 'Its own tools', at: now(), sites: [], error: 'unavailable', note: 'They did not connect, so it worked without them' }); on({ trail }); }
       if (m.type === 'rate_limit_event') { const w = limits(m.rate_limit_info); if (w) { db.save('planPause', { until: w.until, why: w.why }); onChange(); if (w.stop) kill(new Stop('plan', w.why)); } return; }
       if (m.type === 'stream_event' && !m.parent_tool_use_id) { const e = m.event; if (e?.type === 'message_start') text = ''; else if (e?.type === 'content_block_delta' && e.delta?.type === 'text_delta') on({ text: text += e.delta.text }); return; }
       if (m.type === 'assistant' && !m.error && /^msg_/.test(m.message?.id ?? '')) { ids.add(m.message.id); used_ = m.message.model ?? used_; seen = m.message.content?.filter?.(b => b.type === 'text').map(b => b.text).join('') || seen; }
@@ -95,7 +99,7 @@ export function makePlan({ db, dir, env = process.env, onChange = () => {} }) {
     });
     /* client_composed keeps an @name or /word inside the task from being read as a file or a command. */
     c.stdin.write(JSON.stringify({ type: 'user', client_composed: true, parent_tool_use_id: null, message: { role: 'user', content: [...files, { type: 'text', text: prompt }] } }) + '\n');
-    try { await closed; } catch (e) { throw new Stop('key', 'Claude Code could not start. ' + String(e.message).slice(0, 120)); } finally { clearTimeout(slow); signal?.removeEventListener('abort', halt); }
+    try { await closed; } catch (e) { throw new Stop('key', 'Claude Code could not start. ' + String(e.message).slice(0, 120)); } finally { clearTimeout(slow); signal?.removeEventListener('abort', halt); box?.stop?.(); if (card) try { unlinkSync(card); } catch { /* already gone */ } }
     const u = done?.usage ?? {}, tokens = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.output_tokens ?? 0); db.update('spend', row, { tokens });
     if (wrong && !(done && !done.is_error && wrong.code !== 'plan' && wrong.code !== 'stopped' && wrong.code !== 'key')) throw wrong;
     if (!done) throw new Stop('unknown', 'Claude Code stopped without an answer. ' + err.trim().slice(0, 200));
@@ -114,5 +118,6 @@ export function makePlan({ db, dir, env = process.env, onChange = () => {} }) {
     if (code === 'max_output_tokens') return new Stop('long', 'The answer was cut off because it got too long. Try again.');
     return new Stop('claude', `Claude Code returned an error. ${t || code}`);
   }
+  try { for (const f of readdirSync(join(dir, 'claude-work'))) if (/^tools-[0-9a-f]+\.json$/.test(f)) unlinkSync(join(dir, 'claude-work', f)); } catch { /* nothing left over */ }
   return { by: 'claude', ask, check, used, cap, view: () => ({ ok: last.ok, step: last.step ?? null, why: pause()?.why ?? last.why ?? '', version: last.version ?? '', plan: last.plan ?? '', paused: !!pause(), use: db.setting('planUse', null) }), ready: () => last.ok && !pause(), close: () => { for (const c of live) c.kill('SIGTERM'); } };
 }

@@ -12,3 +12,9 @@ Their licences are in public/vendor/LICENSES.txt.
 The globe is drawn from Natural Earth data (public domain) through world-atlas (ISC).
 
 Installed with npm: imapflow, mailparser (MIT) and nodemailer (MIT-0).
+
+The skills in server/skills were written for this app.
+
+The agents can look things up at GDELT, Google Trends, Hacker News (search by Algolia), Wikipedia,
+Crossref, Openverse and YouTube. No data from them is included here. This app is not endorsed or
+certified by any of them. Pictures and sounds found through Openverse keep their own licences.

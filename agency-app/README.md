@@ -35,7 +35,8 @@ Keys are saved in `~/Agency` on your computer, readable only by your user accoun
 - **Results**: a 3D city, tables, post ranking and audience groups, read from Zernio every day. Results go back to the agents.
 - **Inbox and tasks**: questions from agents, comments and direct messages (through Zernio) and emails with drafted replies that you send, and one list of work for you and the agents.
 - **Business**: funnel, lead sources, deal journeys, lead magnets with tracking links, ads from Meta or a file, a bank file, lead globe, deals and finances.
-- **Agents**: performance, agents of your own, skills (write your own or bring in a SKILL.md), a blueprint of the whole system, and workflows you build by joining steps.
+- **Tools and skills**: what each agent can use and what it knows, with a switch for each. 25 free tools that only read (open a page, news, trending searches, YouTube search and comments, research papers, your own results, caption, script and image checks) and 33 skills written for this app. One button asks every internet tool a question from your computer, without using your Claude plan.
+- **Agents**: performance, agents of your own, skills of your own (write one or bring in a SKILL.md), a blueprint of the whole system, and workflows you build by joining steps.
 - **Brain**: one shared memory that every agent reads before it starts, with your notes, PDFs and Word files. Ask it a question and it shows the notes it used.
 - **Usage and This computer**: runs and limits for each agent, safety copies, and a password to open the app on your phone.
 - **Your team**: each person has their own sign-in. Editors cannot see clients, money or spending, or approve posts.
@@ -48,11 +49,22 @@ Nothing is posted without your approval. A change after approval needs a new che
 - The computer must be awake and the app open for daily work.
 - Background videos need Chrome, Edge or Brave on the computer.
 - Agents check the script, not your footage.
+- YouTube search and comments need a free YouTube key. The app keeps to 60 searches a day.
+- Some sites do not let programs read them. The agent then says so and goes on without that page.
 - No voice-over: we found no voice service that is free for business use, so text videos have no sound.
 - No posting to X, because Zernio passes on a charge for each post there.
 - Outlook.com and Hotmail mailboxes do not allow this kind of sign-in. Bank lines and Google Ads come from a file.
 - Phone access on your home Wi-Fi is not encrypted. Use it only on Wi-Fi you trust, or through Tailscale.
 - Platforms report audience groups, never people.
+
+## What agents can touch
+
+Agents run with Claude's web search and the tools on the Tools and skills page, nothing else. They cannot run programs, read your files, post, send, pay, change or delete.
+
+- They open only addresses that a search, a tool, your task or an opened page gave them, never this computer or your home network. So a web page cannot make an agent carry your words out in a link.
+- Agents that read the web, comments or messages do not get your client notes from the Brain search.
+- Each run gets its own secret for its tools, and it stops working when the run ends. One run can use its tools 12 times and open 6 pages.
+- Searches go to the service that answers them: GDELT, Google Trends, Hacker News, Wikipedia, Crossref, Openverse and YouTube. They get the search words, and no name, email or key except your YouTube key for YouTube.
 
 ## What it costs
 
