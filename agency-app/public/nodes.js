@@ -4,18 +4,23 @@ const host = u => norm(u).split('/')[0], arr = v => Array.isArray(v) ? v : [];
 const cut = (s, n = 90) => { s = String(s ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
 const SECTION = { ideas: 'Ideas', captions: 'Captions', hooks: 'Hooks', bodies: 'Versions', scenes: 'Scenes', claims: 'Claims', problems: 'Problems found' };
 
+/** True while a search or a tool has not answered yet. */
+export const open = t => t.tool ? !t.note && !t.error : !t.sites.length && !t.error;
+
 export function nodes(step, { trail = step.trail, inputs = [] } = {}) {
   const N = [], ids = new Set(), add = (id, p, k, label, o = {}) => { if (!ids.has(id) && N.length < 110) { ids.add(id); N.push({ id, p, k, label: cut(label), full: String(label ?? ''), st: 'ok', ...o }); } return id; };
   const out = step.out, live = step.state === 'working', pages = new Map(); inputs.forEach((x, i) => add('in' + i, null, 'in', x));
   arr(trail).forEach((t, i) => {
-    add('s' + i, 'root', 'branch', t.q, { what: 'Search', st: live && !t.sites.length && !t.error ? 'live' : t.error ? 'drop' : 'ok', why: t.error ? 'The search did not work' : '' });
+    if (t.tool) add('s' + i, 'root', 'branch', t.q, { what: 'Tool', st: live && open(t) ? 'live' : t.error ? 'drop' : 'ok', why: t.error ? `No answer. ${t.note ?? ''}`.trim() : t.note ?? '' });
+    else add('s' + i, 'root', 'branch', t.q, { what: 'Search', st: live && open(t) ? 'live' : t.error ? 'drop' : 'ok', why: t.error ? 'The search did not work' : '' });
     for (const s of t.sites) if (!pages.has(norm(s.url))) pages.set(norm(s.url), add('u:' + norm(s.url), 's' + i, 'site', s.title || host(s.url), { url: s.url, sub: host(s.url), st: 'dim' }));
   });
+  arr(step.skills).length && add('kit', 'root', 'branch', 'Skills it used', { what: 'Skills' }); arr(step.skills).forEach((x, i) => add('kit' + i, 'kit', 'result', x, { st: 'dim', why: 'A guide this agent had while it worked' }));
   if (!out) return N;
   const mark = (u, st, why = '') => { const n = N.find(x => x.id === pages.get(norm(u))); if (n && (st === 'ok' || n.st !== 'ok')) Object.assign(n, { st, why }); return n; };
   for (const d of arr(out.dropped)) mark(d.url, 'drop', d.why);
   /* A source the search never returned is shown as unconfirmed, never as a page the agent read. */
-  const under = (id, label, urls, o = {}) => { const p = urls.map(u => mark(u, 'ok')).find(Boolean); if (p) return add(id, p.id, 'result', label, o); if (!ids.has('other')) add('other', 'root', 'branch', trail?.length ? 'Links not seen in a search' : 'Results', { what: 'Results' }); return add(id, 'other', 'result', label, { ...o, url: urls[0], note: urls[0] && trail?.length ? 'The app did not see this page in a search. Open the link before you rely on it.' : '' }); };
+  const under = (id, label, urls, o = {}) => { const p = urls.map(u => mark(u, 'ok')).find(Boolean); if (p) return add(id, p.id, 'result', label, o); if (!ids.has('other')) add('other', 'root', 'branch', urls[0] && trail?.length ? 'Links not seen in a search' : 'Results', { what: 'Results' }); return add(id, 'other', 'result', label, { ...o, url: urls[0], note: urls[0] && trail?.length ? 'The app did not see this page in a search. Open the link before you rely on it.' : '' }); };
   arr(out.findings).forEach((f, i) => under('f' + i, f.title, [f.url], { why: f.why }));
   for (const [k, name] of Object.entries(SECTION)) {
     const v = out[k]; if (!v || (Array.isArray(v) && !v.length)) continue;
@@ -32,4 +37,4 @@ export function nodes(step, { trail = step.trail, inputs = [] } = {}) {
   if (step.state === 'done') add('out', null, 'out', out.summary || 'Delivered');
   return N;
 }
-export const count = n => ({ searches: n.filter(x => x.what === 'Search').length, pages: n.filter(x => x.k === 'site').length, used: n.filter(x => x.k === 'site' && x.st === 'ok').length, dropped: n.filter(x => x.st === 'drop').length, results: n.filter(x => x.k === 'result').length });
+export const count = n => ({ searches: n.filter(x => x.what === 'Search').length, tools: n.filter(x => x.what === 'Tool').length, pages: n.filter(x => x.k === 'site').length, used: n.filter(x => x.k === 'site' && x.st === 'ok').length, dropped: n.filter(x => x.st === 'drop').length, results: n.filter(x => x.k === 'result' && x.p !== 'kit').length });

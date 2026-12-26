@@ -6,6 +6,7 @@ import { clean, isUrl, contentDigest, urls } from './gate.js';
 import { lessonsText } from './monitor.js';
 import { recall, remember } from './more.js';
 import { skillsFor } from './plus.js';
+import { kitFor, kitText } from './skills.js';
 
 export const J = '\n\nReply with one JSON object in exactly this shape and nothing else. Leave "ask" empty unless one short answer from the owner would really improve your next job.\n';
 export const FIND = '{"summary":"one sentence","findings":[{"title":"max 12 words","why":"max 25 words","date":"YYYY-MM-DD or empty","url":"https address of its source"}],"dropped":[{"url":"https address you opened but will not use","why":"max 9 words"}],"ask":""}';
@@ -32,14 +33,14 @@ const cleanClaims = c => list(c).slice(0, 25).map(x => { const source = isUrl(x?
 export const versionScenes = (v, hook = v.hook, body = v.body) => v.cut && hook === v.hook && body === v.body ? v.cut : [v.hooks[hook - 1], ...v.bodies[body - 1].scenes, v.cta].filter(s => s?.say || s?.screen);
 const show = p => `TITLE, internal: ${p.title}\nIMAGE WORDS: ${JSON.stringify(p.image)}\n${p.clip ? `FOOTAGE: ${p.clip.about || 'not described'}\nWORDS SPOKEN IN IT, not checked: ${p.clip.words || 'none written down'}\n` : ''}${Object.entries(p.captions).map(([k, v]) => `${PLATFORMS[k]?.name ?? k} CAPTION:\n${v}`).join('\n\n')}\n${p.video ? `VIDEO, every hook, body and ending:\n${JSON.stringify({ hooks: p.video.hooks, bodies: p.video.bodies, cta: p.video.cta, cut: p.video.cut })}` : ''}`;
 
-export function makePipeline({ db, brain, emit, practice }) {
+export function makePipeline({ db, brain, emit, practice, toolbox = null }) {
   const running = new Map(); let busy = null, closed = false;
   const brandText = () => { const b = db.setting('brand', {}); return Object.entries({ name: 'Brand name', what: 'What it does', audience: 'Audience', voice: 'Voice', competitors: 'Competitors', facts: 'Checked facts, given by the owner', site: 'Website', never: 'Never say or do' }).map(([k, n]) => `${n}: ${b[k]?.trim() || 'not given'}`).join('\n'); };
   const recent = () => db.all("SELECT title FROM posts WHERE practice=? AND state!='rejected' AND created>? ORDER BY id DESC LIMIT 30", practice ? 1 : 0, new Date(Date.now() - 14 * 864e5).toISOString()).map(r => r.title).join('; ') || 'none';
   const context = (id, brief) => `TODAY: ${today()}\n\n<brand>\n${brandText()}\n</brand>\n\n<lessons>\n${lessonsText(db) || 'None yet.'}\n</lessons>\n\n<brain>\n${recall(db, `${brief} ${db.setting('brand', {}).what ?? ''}`) || 'Nothing saved yet.'}\n</brain>\n\nWHAT THE OWNER TOLD YOU BEFORE\n${db.setting('answers', {})[id] || 'Nothing yet.'}\n\nTHE OWNER ASKED FOR\n${brief || 'Nothing special. Choose the best idea for today.'}`;
 
   /** Runs one agent as a saved step. A finished step is never paid for twice. */
-  async function step(job, key, agent, prompt, { json = true, web = WEB.has(agent) ? 5 : 0, ok = () => true, files } = {}) {
+  async function step(job, key, agent, prompt, { json = true, web = WEB.has(agent) ? 5 : 0, ok = () => true, files, own = true } = {}) {
     let row = db.get('SELECT * FROM steps WHERE job IS ? AND key=?', job, key);
     if (row?.state === 'done') return JSON.parse(row.out);
     const id = row?.id ?? db.insert('steps', { job, key, agent, state: 'working', task: clean(prompt, 400), started: now() });
@@ -51,10 +52,10 @@ export function makePipeline({ db, brain, emit, practice }) {
       else if (Date.now() - last > 350) { last = Date.now(); emit('say', { id, agent, text: text.slice(-700) }); }
     };
     try {
-      const note = [db.setting('notes', {})[agent], skillsFor(db, agent)].filter(Boolean).join('\n\n'); let out = null, extra = ''; const proof = { by: brain.by ?? 'unknown', ids: [], given: urls(prompt).slice(0, 150) };
+      const note = [db.setting('notes', {})[agent], skillsFor(db, agent)].filter(Boolean).join('\n\n'); let out = null, extra = '', before = []; const kit = own ? kitFor(db, agent) : [], box = own ? toolbox?.forRun(agent, prompt) ?? null : null, more = [kitText(kit), box?.note].filter(Boolean).join('\n\n'), proof = { by: brain.by ?? 'unknown', ids: [], given: urls(prompt).slice(0, 150), skills: kit.map(s => s.name), tools: box?.names ?? [] };
       for (let go = 0; go < 2 && !out; go++) {
-        const r = await brain.ask({ agent, key, system: system(BY[agent], note), prompt: prompt + extra, web, on, files, signal: ctl.signal });
-        usd += r.usd; tokens += r.tokens; proof.ids.push(...(r.ids ?? [])); if (r.model) proof.model = r.model; db.update('steps', id, { usd, tokens, trail: JSON.stringify(r.trail), proof: JSON.stringify(proof) });
+        const r = await brain.ask({ agent, key, system: system(BY[agent], note, more), prompt: prompt + extra, web, box, on: x => on(x.trail ? { trail: [...before, ...x.trail] } : x), files, signal: ctl.signal }); before = [...before, ...r.trail];
+        usd += r.usd; tokens += r.tokens; proof.ids.push(...(r.ids ?? [])); if (r.model) proof.model = r.model; db.update('steps', id, { usd, tokens, trail: JSON.stringify(before), proof: JSON.stringify(proof) });
         if (!json) out = { text: r.text.trim() };
         else { const v = readJson(r.text); if (v && ok(v)) out = v; else extra = '\n\nYour last reply was not the JSON object asked for. Reply with only that object.'; }
       }

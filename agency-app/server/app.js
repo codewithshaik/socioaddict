@@ -25,6 +25,8 @@ import { makeMeta } from './meta.js';
 import { allowed, forEditor, makeTeam, startsAgent } from './team.js';
 import { makeMaker } from './maker.js';
 import { makeProof } from './proof.js';
+import { makeToolbox } from './toolbox.js';
+import { makeKit } from './skills.js';
 import { playable } from './h264.js';
 
 const PUBLIC = new URL('../public/', import.meta.url).pathname;
@@ -33,14 +35,15 @@ const MEDIA = { 'image/png': ['png', [0x89, 0x50, 0x4e, 0x47]], 'image/jpeg': ['
 const CSP = "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const DAY = /^\d{4}-\d\d-\d\d$/, TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-export function createApp({ dir, practice = false, password = '', hosts = [], brain, zernioFetch, ytFetch, speed = 1, timers = true, phonePort = 0, near = addresses, clipFetch, slackFetch, metaFetch, mailOpts, findBrowser, movies, studioAt = 'http://127.0.0.1:4173', quit, claudeEnv }) {
+export function createApp({ dir, practice = false, password = '', hosts = [], brain, zernioFetch, ytFetch, speed = 1, timers = true, phonePort = 0, near = addresses, clipFetch, slackFetch, metaFetch, mailOpts, findBrowser, movies, studioAt = 'http://127.0.0.1:4173', quit, claudeEnv, toolFetch, openPage }) {
   const files = join(dir, practice ? 'practice-files' : 'files'); mkdirSync(files, { recursive: true, mode: 0o700 });
   const db = openDb(join(dir, practice ? 'practice.db' : 'agency.db')), secretFile = join(dir, 'keys.json');
   const secrets = () => { try { return JSON.parse(readFileSync(secretFile, 'utf8')); } catch { return {}; } };
   const saveSecret = (k, v) => { const s = secrets(); if (v) s[k] = v; else delete s[k]; writeFileSync(secretFile, JSON.stringify(s), { mode: 0o600 }); chmodSync(secretFile, 0o600); };
   const listeners = new Set(), emit = (type, data = {}) => { const m = `data: ${JSON.stringify({ type, ...data })}\n\n`; for (const r of listeners) r.write(m); };
   const claude = brain ?? (practice ? makePractice(speed) : makePlan({ db, dir, env: claudeEnv, onChange: () => emit('settings') })), plan = claude.check ? claude : null;
-  const line = makePipeline({ db, brain: claude, emit, practice });
+  const toolbox = makeToolbox({ db, emit, practice, ytKey: () => practice ? '' : secrets().youtube, fetch: toolFetch, open: openPage }), kit = makeKit({ db, emit });
+  const line = makePipeline({ db, brain: claude, emit, practice, toolbox });
   const z = makeZernio({ key: () => practice ? '' : secrets().zernio, fetch: zernioFetch }), pub = makePublisher({ db, z, files, emit });
   seedFlows(db); if (practice) seedPractice(db);
   const meta = makeMeta({ db, secrets, saveSecret, emit, practice, fetch: metaFetch }), mail = makeMail({ db, secrets, saveSecret, emit, practice, opts: mailOpts }), team = makeTeam({ db, emit });
@@ -61,7 +64,7 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
   }
 
   const postView = r => { const p = { ...JSON.parse(r.data), practice: !!r.practice }; return { ...p, id: r.id, job: r.job, title: r.title, state: r.state, created: r.created, planned: r.planned, blockers: blockers(p, { approval: false }), approved: !!p.approval && p.approval.digest === digest(p), scenes: p.video ? versionScenes(p.video) : [], targets: targets(db, p), sends: db.all('SELECT account,platform,state,url,error,updated FROM sends WHERE post=?', r.id) }; };
-  const stepView = s => ({ id: s.id, job: s.job, key: s.key, agent: s.agent, state: s.state, error: s.error, trail: JSON.parse(s.trail), out: s.out ? JSON.parse(s.out) : null, usd: s.usd, tokens: s.tokens, started: s.started, ended: s.ended, task: s.job ? null : s.task, by: practice ? 'practice' : s.proof ? JSON.parse(s.proof).by : s.usd > 0 ? 'claude' : 'unknown' });
+  const stepView = s => ({ id: s.id, job: s.job, key: s.key, agent: s.agent, state: s.state, error: s.error, trail: JSON.parse(s.trail), out: s.out ? JSON.parse(s.out) : null, usd: s.usd, tokens: s.tokens, started: s.started, ended: s.ended, task: s.job ? null : s.task, skills: s.proof ? JSON.parse(s.proof).skills ?? [] : [], tools: s.proof ? JSON.parse(s.proof).tools ?? [] : [], by: practice ? 'practice' : s.proof ? JSON.parse(s.proof).by : s.usd > 0 ? 'claude' : 'unknown' });
   const footage = makeFootage({ db, line, emit, files, receive: req => receive(req), getPost: id => { const r = postRow(id); editable(r); return JSON.parse(r.data); }, savePost: (id, p) => pub.put(id, p, { state: 'desk' }) });
   const clipper = makeClipper({ db, secrets, saveSecret, emit, files, practice, fetch: clipFetch, add: footage.add });
   const maker = makeMaker({ db, emit, dir, port: () => server.address()?.port, getPost: id => postRow(id), editable: r => editable(r), find: findBrowser });
@@ -85,7 +88,7 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
       accounts: db.all("SELECT * FROM accounts WHERE state!='gone' ORDER BY platform,name"), lastCheck: db.setting('lastCheck', null), checking,
       settings: { platforms: db.setting('platforms', ['instagram', 'youtube', 'facebook']).filter(p => PLATFORMS[p]), model: db.setting('model', MODEL), used: claude.used?.() ?? 0, cap: claude.cap(), auto: db.setting('auto', { on: false, time: '09:00' }), slots: slots(), currency: db.setting('currency', 'USD'), models: MODELS }, plan: plan?.view() ?? null,
       keys: { claude: hasKey(), zernio: !practice && !!s.zernio, youtube: !practice && !!s.youtube, clipper: clipper.on(), slack: !practice && !!s.slack, mail: mail.on(), meta: meta.on() },
-      ...more.view(), ...plus.view(), ...extra.view(), ...mail.view(), ...meta.view(), ...maker.view(), members: team.list(), canQuit: !!quit, phoneOn: plus.phone.on(), server: !!password,
+      ...more.view(), ...plus.view(), ...extra.view(), ...mail.view(), ...meta.view(), ...maker.view(), ...toolbox.view(), ...kit.view(), members: team.list(), canQuit: !!quit, phoneOn: plus.phone.on(), server: !!password,
     };
   }
 
@@ -93,13 +96,13 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
   /* When each service last gave a real answer. A key that was never used says so. */
   const services = () => { const s = secrets(), at = k => db.setting(k, null), c = at('lastCheck'), m = at('mailPull'), t = at('metaPull'), last = practice ? null : db.get("SELECT MAX(ended) at FROM steps WHERE state='done' AND json_extract(proof,'$.by')='claude'").at, ok = 'It accepted your key when you connected it.';
     return [['Claude', !practice && hasKey(), last, ''], ['Zernio', !practice && !!s.zernio, c?.at, c?.problems?.[0] ?? ''], ['YouTube', !practice && !!s.youtube, null, ''], ['Email', mail.on(), m?.at, m?.problem ?? ''], ['Meta', meta.on(), t?.at, t?.problems?.[0] ?? ''], ['Slack', !practice && !!s.slack, null, ok], ['Auto Clipper', clipper.on(), null, 'You signed in there.']].map(([name, on, when, note]) => ({ name, on, at: on ? when ?? null : null, note: on ? note : '' })); };
-  const proof = makeProof({ db, line, emit, practice, services });
+  const proof = makeProof({ db, line, emit, practice, services, toolbox });
   const api = {
     'GET /api/plan': async () => { if (plan) await plan.check(true); emit('settings'); return plan?.view() ?? {}; },
     'GET /api/proof': () => proof.view(),
     'POST /api/proof': (_, b) => { needKey(); proof.start(Array.isArray(b.agents) ? b.agents.map(String) : null).catch(e => console.error('Agent test:', e.message)); },
     'POST /api/proof/stop': () => proof.stop(),
-    ...more.api, ...plus.api, ...footage.api, ...clipper.api, ...extra.api, ...meta.api, ...team.api, ...maker.api,
+    ...more.api, ...plus.api, ...footage.api, ...clipper.api, ...extra.api, ...meta.api, ...team.api, ...maker.api, ...toolbox.api, ...kit.api,
     'POST /api/mail': (_, b) => mail.connect(b),
     'POST /api/quit': () => { if (!quit) fail(409, 'Stop the app where you started it.'); setTimeout(quit, 300); },
     'POST /api/clipper/connect': () => clipper.connect(`${hosts[0] ? 'https://' + hosts[0] : `http://127.0.0.1:${server.address().port}`}/clipper/back`),
@@ -234,5 +237,5 @@ export function createApp({ dir, practice = false, password = '', hosts = [], br
     for (const ip of want) if (![...phones.values()].includes(ip)) { const s = http.createServer(handler); phones.set(s, ip); await new Promise(ok => { s.once('error', e => { phones.delete(s); console.error('Phone access:', e.message); ok(); }); s.listen(phoneAt(), ip, ok); }); }
   }
   const timer = timers ? setInterval(() => { tick().catch(e => console.error('Timer:', e.message)); openPhone(); clipper.follow(); }, 15e3) : null;
-  return { server, db, line, pub, tick, check, state, more, openPhone, clipper, resume: () => { plan?.check(); plus.resume(); clipper.resume(); maker.resume(); more.resume(); line.resume(); openPhone(); }, async close() { clearInterval(timer); dropPhones(); plan?.close(); clipper.close(); maker.close(); plus.close(); more.close(); line.close(); for (const r of listeners) r.end(); await new Promise(r => { server.close(r); server.closeAllConnections(); }); await new Promise(r => setTimeout(r, 30)); db.close(); } };
+  return { server, db, line, pub, tick, check, state, more, openPhone, clipper, resume: () => { plan?.check(); plus.resume(); clipper.resume(); maker.resume(); more.resume(); line.resume(); openPhone(); }, async close() { clearInterval(timer); dropPhones(); plan?.close(); toolbox.close(); clipper.close(); maker.close(); plus.close(); more.close(); line.close(); for (const r of listeners) r.end(); await new Promise(r => { server.close(r); server.closeAllConnections(); }); await new Promise(r => setTimeout(r, 30)); db.close(); } };
 }

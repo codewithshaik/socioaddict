@@ -1,4 +1,4 @@
-import { source } from './live-view.js';
+import { source } from './live-view.js'; import { brief } from './kit-view.js';
 import { $, S, esc, agent, status, STATE, PN, draw, when, still, call, toast } from './core.js';
 import { create } from './vendor/office.js';
 export const DEPT = { Command: 'Runs the day', Research: 'Finds what people care about', Strategy: 'Picks what to make', Creative: 'Writes and designs', Video: 'Builds the short video', Quality: 'Checks facts and rules', You: 'Your desk', Publishing: 'Posts what you approved', Growth: 'Learns from results' };
@@ -51,13 +51,13 @@ function panel(f, force) {
     h += f.id === 'You' ? deskPosts().map(p => `<button class="item" data-do="post" data-id="${p.id}"><b>${esc(p.title)}</b><em data-s="${p.state === 'problem' ? 'failed' : 'you'}">${p.state === 'problem' ? 'Not posted' : 'Look at it'}</em><span>${when(p.created)}</span></button>`).join('') + Object.entries(D.asks).map(([k, q]) => `<button class="item" data-do="agent" data-id="${k}"><b>${esc(agent(k).name)} asks</b><em data-s="you">Answer</em><span>${esc(q)}</span></button>`).join('') : l.map(row).join('');
     const i = ORDER.indexOf(f.id); if (i >= 0 && i < ORDER.length - 1) h += `<p class="next">When this department is done, the work goes to ${ORDER[i + 1] === 'You' ? 'your desk' : ORDER[i + 1]} on its own.</p>`;
   } else {
-    const a = agent(f.id), s = status(a.id), st = s.step, live = st && S.live[st.id], tr = live?.trail ?? st?.trail ?? [], pages = tr.reduce((n, t) => n + t.sites.length, 0);
+    const a = agent(f.id), s = status(a.id), st = s.step, live = st && S.live[st.id], tr = live?.trail ?? st?.trail ?? [], hunt = tr.filter(t => !t.tool).length, gear = tr.length - hunt, pages = tr.reduce((n, t) => n + t.sites.length, 0);
     h += `<button class="crumb" data-do="room" data-id="${a.team}">${a.team}</button><h2>${esc(a.name)}</h2><p>${esc(a.goal)}</p><p class="state"><em data-s="${s.s}">${STATE[s.s]}</em> ${source(st)}</p>`;
     if (D.asks[a.id]) h += `<form data-form="answer" data-id="${a.id}" class="askbox"><label for="ans">${esc(D.asks[a.id])}</label><textarea id="ans" name="text" rows="2"></textarea><button class="main">Send the answer</button></form>`;
-    if (st) h += btn('tree', `${st.state === 'working' ? 'Watch the live tree' : 'Open the tree'}${tr.length ? `, ${tr.length} ${tr.length === 1 ? 'search' : 'searches'} and ${pages} ${pages === 1 ? 'page' : 'pages'}` : ''}`, 'night', `data-id="${st.id}"`);
+    if (st) h += btn('tree', `${st.state === 'working' ? 'Watch the live tree' : 'Open the tree'}${[hunt && `, ${hunt} ${hunt === 1 ? 'search' : 'searches'}`, gear && `, ${gear} ${gear === 1 ? 'tool' : 'tools'} used`, pages && `, ${pages} ${pages === 1 ? 'page' : 'pages'}`].filter(Boolean).join('')}`, 'night', `data-id="${st.id}"`);
     h += s.s === 'working' ? `<div class="screen" id="screen" aria-live="off">${esc(s.text)}</div>` : s.s === 'failed' ? `<p class="bad">${esc(s.text)}</p>` : st?.out ? result(st.out) : s.s === 'off' ? `<p>${esc(s.text)}</p>` : '';
     if (!a.code) h += `<form data-form="task" data-id="${a.id}"><label for="task">Give ${esc(a.name)} a job of its own</label><textarea id="task" name="task" rows="2" maxlength="3000"></textarea><button>Send</button></form>`;
-    h += `<details data-k="how"><summary>How this agent works</summary>${a.how.length ? `<ol>${a.how.map(x => `<li>${esc(x)}</li>`).join('')}</ol>` : `<p>${a.id === 'publisher' ? 'This is part of the app, not Claude. It sends exactly what you approved, once, and then asks each platform for the live link.' : 'This is part of the app, not Claude. It starts each department, passes the work on, sends failed work back once and stops at your desk.'}</p>`}${a.rules.map(x => `<p>${esc(x)}</p>`).join('')}</details>`;
+    h += brief(a) + `<details data-k="how"><summary>How this agent works</summary>${a.how.length ? `<ol>${a.how.map(x => `<li>${esc(x)}</li>`).join('')}</ol>` : `<p>${a.id === 'publisher' ? 'This is part of the app, not Claude. It sends exactly what you approved, once, and then asks each platform for the live link.' : 'This is part of the app, not Claude. It starts each department, passes the work on, sends failed work back once and stops at your desk.'}</p>`}${a.rules.map(x => `<p>${esc(x)}</p>`).join('')}</details>`;
   }
   el.hidden = false; draw(el, h, force);
 }
